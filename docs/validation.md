@@ -25,11 +25,24 @@ Each project passed a Studio 20.01 export comparison and ran on an isolated pace
 | Group consecutive compare and return pairs | 1,533 | 49 | 4 | 678.5 µs | 951 µs |
 | Propagate register values, simplify guards and skip stack video checks | 1,109 | 49 | 4 | 577 µs | 702 µs |
 
-The table pools 512 updates per row, excluding startup. Controller time fell by 35.5% at the median and 36.2% at p95. The command-to-echo median over loopback CIP moved from 5.555 to 5.375 ms, about 3.2% lower. That interval includes polling and excludes display retrieval. These are emulator results. The physical L61 has not run the optimized build.
+The table pools 512 updates per row, excluding startup. Controller time fell by 35.5% at the median and 36.2% at p95. The command-to-echo median over loopback CIP moved from 5.555 to 5.375 ms, about 3.2% lower. That interval includes polling and excludes display retrieval. The [physical L61 comparison](#physical-l61-comparison) uses a different baseline and measures the display path separately.
 
 Over 256 updates, the optimized translator reduced dispatches from 17,607 to 12,491 and scans from 1,280 to 924. Six of 20 indirect memory checks resolved at compile time. The guard count describes generated sites, not the number of checks taken during a replay. The same input produced matching states with and without optimization on the original Bricks build, Lampbank, both Orbit variants and Chrono. Chrono kept all 48 blocks and reduced indirect fault paths from 83 to 68.
 
 A separate live viewer check compared 260 display snapshots of the final Bricks build, including startup, reset and two post-reset inputs. All 8,358 display bytes, the PC and the block and scan counts matched on every snapshot. Regular updates used a median of four CIP requests. Offline ACD round trips and reference checks also passed for Chrono, Lampbank, tall Orbit and the two alternate Pulse target profiles.
+
+### Physical L61 comparison
+
+On a 1756-L61/B running 20.12, we measured the installed playable Bricks project (`16d6ece`) and then downloaded the optimized project (`0a30381`). The online export matched all four routines. Both builds used the same cartridge and Go client. Each ran twice from reset with 32 Right and 32 Left inputs repeated four times per run. Each row pools 512 regular updates, excluding resets and startup.
+
+| PLC project | Median blocks | Median scans | PLC median | PLC p95 | Input to display data median | Input to display data p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Installed | 69 | 5 | 6.009 ms | 6.499 ms | 28.710 ms | 36.907 ms |
+| Optimized | 49 | 4 | 3.343 ms | 3.532 ms | 21.680 ms | 31.191 ms |
+
+Median PLC time (`GbFrameUs`) fell 44.4%. The median time from sending an input to the Go client through parsing its display response fell 24.5%. This includes CIP polling and display retrieval. It excludes pixel rendering and browser overhead. The installed build needed a fourth CIP request on 253 of 512 updates. The optimized build used three requests on every update. These sequential runs measure the full change since the installed build. They cannot isolate the dispatch changes from other translator changes or variation in network timing.
+
+Every streamed update matched its model for all 8,358 display bytes, program counter, blocks and scans. A separate optimized trace passed startup and 256 updates with full checkpoints every 64 updates, comparing 110,552 guest bytes after startup. No guest, major or minor controller faults were reported. Replaying 32 released inputs after reset restored the original paused frame. A full 64 KiB guest memory read and the rendered pixels matched the pre-test snapshots byte for byte.
 
 ## Chrono
 

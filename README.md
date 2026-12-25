@@ -6,6 +6,8 @@ PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix 
 
 [Project design](docs/design.md) · [Reproduce the experiments](docs/validation.md) · [Live CIP validation](docs/validation.md#live-cip-validation)
 
+On the physical L61/B, [optimized playable Bricks](docs/validation.md#physical-l61-comparison) reduced median PLC time from **6.009 to 3.343 ms** and median time from input to display data from **28.710 to 21.680 ms** across 512 updates per build.
+
 [Block optimization measurements](docs/validation.md#block-optimization) cover controller time and compiled instruction counts. To check a cartridge offline, run `python3 -m tools.block_cost --rom build/chrono.gb` after building Chrono. Regenerate saved traces with the same translator revision used to build the PLC project.
 
 ## Try Orbit

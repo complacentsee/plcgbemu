@@ -10,6 +10,19 @@ On the physical L61/B, [optimized playable Bricks](docs/validation.md#physical-l
 
 [Block optimization measurements](docs/validation.md#block-optimization) cover controller time and compiled instruction counts. To check a cartridge offline, run `python3 -m tools.block_cost --rom build/chrono.gb` after building Chrono. Regenerate saved traces with the same translator revision used to build the PLC project.
 
+## Play Frost Relay
+
+Slide a courier across six ice rooms. Collect the three diamonds, then reach the unlocked gate. Each arrow press starts a slide that continues until the next obstacle. **X** (B) retries the current room, **Z** (A) advances after a clear, and **Enter** (Start) returns to room one.
+
+With Python 3.12+ and RGBDS 1.0.5 on PATH, run the following commands.
+
+```sh
+python3 -m examples.frost.build
+python3 -m plcgb play --rom build/frost.gb --port 8866
+```
+
+Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/frost/main.asm) runs the movement, collision checks, scoring and graphics updates. The [validation guide](docs/validation.md#frost-relay) includes a complete campaign replay.
+
 ## Try Orbit
 
 [Orbit](examples/orbit.py) is a small interactive demo of VBlank interrupts, mirrored RAM and sprite DMA. It needs only Python 3.12 or later.

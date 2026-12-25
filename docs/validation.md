@@ -44,6 +44,28 @@ Median PLC time (`GbFrameUs`) fell 44.4%. The median time from sending an input 
 
 Every streamed update matched its model for all 8,358 display bytes, program counter, blocks and scans. A separate optimized trace passed startup and 256 updates with full checkpoints every 64 updates, comparing 110,552 guest bytes after startup. No guest, major or minor controller faults were reported. Replaying 32 released inputs after reset restored the original paused frame. A full 64 KiB guest memory read and the rendered pixels matched the pre-test snapshots byte for byte.
 
+## Frost Relay
+
+Use RGBDS 1.0.5, Python 3.12 and PyBoy 2.9.1. Each line in the [solution](../examples/frost/solution.txt) covers one room. Concatenate the lines to preserve the release frames between rooms. The last A press restarts the game.
+
+```sh
+python3 -m examples.frost.build
+python3 -m unittest tests.test_frost
+keys=$(tr -d '[:space:]' < examples/frost/solution.txt)
+python3 -m tools.compat --keys "$keys" build/frost.gb
+python3 -m tools.compare --rom build/frost.gb --keys "$keys" --frames "${#keys}"
+python3 -m tools.roundtrip --acd acd --rom build/frost.gb
+python3 -m tools.live_trace --rom build/frost.gb --keys "$keys" --full-every 64 > build/frost.jsonl
+```
+
+The cartridge reads room data through RST `$28` from the VBlank handler. Each cell takes four updates to cross. The move counter uses DAA and saturates at 99. Room changes draw one tile row per update while the courier is hidden. The tests check the six clear screens after 4, 6, 8, 10, 12 and 15 slides, along with a locked gate, mid-slide retry and return to the first room.
+
+All 836 updates matched PyBoy, including pixels, sampled registers and memory. The replay entered all 76 blocks across 310 reachable sites. The acd_go round trip compiled 1,416 ST instructions and reported zero dangling references. Studio 20.01 exported the matching cartridge, tags, ladder and three ST routines.
+
+On a paced emulated L61 running 20.12.79, the CIP trace checked 376,372 guest bytes after startup. Startup took 95 scans. Regular updates used 14–49 blocks over 1–4 scans. Median controller time was 262 µs and p95 was 718 µs. A separate stream matched all 8,358 display bytes, PC, blocks and scans on 855 snapshots including reset and retry. The largest regular packet held 26 of 96 possible display writes. No guest, major or minor faults were reported. Frost Relay has yet to run on the physical L61.
+
+We also tested adding a 1 ms delay after writing the command and before polling the display on the same paced emulator. Four fresh restores ran the first 320 inputs in the order immediate, delayed, delayed, immediate. The delayed client needed three CIP requests on every update, compared with a mean of 3.81 for immediate polling. Median input-to-display-data time went from 10.520 to 10.596 ms and the mean from 9.820 to 10.622 ms. The client still polls immediately. Network and controller timing can change this tradeoff.
+
 ## Chrono
 
 Use Python 3.12 with PyBoy 2.9.1. Chrono is a generated diagnostic. It exercises all 48 translated blocks with the sequence below. Its timer increments `$C003` four times per frame after the first VBlank. `$C004` is a packed decimal frame counter. The active bank stores its code identifier, direct read and indexed read at `$C005–$C007`. Each call uses the same logical entry at `$4000`.

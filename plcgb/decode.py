@@ -123,7 +123,18 @@ def single(rom, pc):
     return Instruction(pc, op, arg, size)
 
 
-def discover(rom):
+def compare_returns(block):
+    """CP n / RET Z pairs, optionally ending in CP n / RET."""
+    return (
+        len(block) >= 2
+        and len(block) % 2 == 0
+        and all(i.op == 0xFE for i in block[::2])
+        and all(i.op == 0xC8 for i in block[1:-1:2])
+        and block[-1].op in (0xC8, 0xC9)
+    )
+
+
+def discover(rom, *, combine=True):
     if len(rom) not in (32768, 65536):
         raise Unsupported(f"expected a 32 or 64 KiB image, got {len(rom)} bytes")
     banked = len(rom) == 65536
@@ -138,6 +149,7 @@ def discover(rom):
     views = [rom[:BANK] + rom[b : b + BANK] for b in range(BANK, len(rom), BANK)]
     queue, leaders = deque([ENTRY]), {ENTRY}
     instructions, occupied = {}, set()
+    protected = {ENTRY, VBLANK, TIMER}
     timed = False
     while queue:
         pc = queue.popleft()
@@ -177,6 +189,8 @@ def discover(rom):
                 queue.append(target)
                 if ins.op in ENDS or (banked and ins.pc < BANK <= successor):
                     leaders.add(target)
+                    if ins.op != 0xC8 or (banked and ins.pc < BANK <= successor):
+                        protected.add(target)
     if TIMER in instructions and not timed:
         raise Unsupported("timer vector requires direct TAC configuration")
     operations = {ins.op for ins in instructions.values()}
@@ -189,4 +203,17 @@ def discover(rom):
         if pc in leaders or len(block) == MAX_BLOCK:
             block = blocks[pc] = []
         block.append(ins)
+    if combine:
+        # Only a RET Z fallthrough can enter the interior of a group. Keep
+        # branch destinations and CALL continuations independently dispatchable.
+        for pc in list(blocks):
+            block = blocks.get(pc)
+            if not block or not compare_returns(block):
+                continue
+            while block[-1].op == 0xC8 and len(block) + 2 <= MAX_BLOCK:
+                nxt = pc + block[-1].end - block[0].pc
+                pair = blocks.get(nxt, [])
+                if nxt in protected or len(pair) != 2 or not compare_returns(pair):
+                    break
+                block.extend(blocks.pop(nxt))
     return blocks

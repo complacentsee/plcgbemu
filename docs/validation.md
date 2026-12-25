@@ -2,6 +2,35 @@
 
 Run from the repository root. The default workflow tests the original Pulse diagnostic. Additional local checks use a separate reference emulator and an optional Logix file converter. Nothing here downloads a project to hardware.
 
+## Block optimization
+
+Use the [playable Bricks build](#playable-bricks) for the measured workload. For a self-contained test run `python3 -m examples.chrono` and substitute `build/chrono.gb`. The block comparison checks every register, scratch value and memory byte at each frame boundary, including startup. It allows dispatch and scan counts to change.
+
+```sh
+keys=$(python3 -c 'print(("R"*32+"L"*32)*4)')
+python3 -m tools.block_cost --rom build/bricks-play.gb --keys "$keys"
+python3 -m tools.compare --rom build/bricks-play.gb --keys "$keys" --frames 256
+python3 -m tools.roundtrip --acd acd --rom build/bricks-play.gb
+python3 -m tools.live_trace --rom build/bricks-play.gb --keys "$keys" --full-every 64 > build/blocks.jsonl
+```
+
+Starting from `7a306cd`, the four builds used the same guest ROM and the default schedule. Each change builds on the previous row. The instruction count comes from acd_go v0.7.524's `st-instructions-compiled` counter. It measures statements in the project. An unchanged count can hide a large change in execution frequency, such as moving a JSR outside a loop.
+
+Each project passed a Studio 20.01 export comparison and ran on an isolated paced L61 emulator with v20.12.79. We restored each project twice, first in table order and then in reverse order. Every restore used 256 regular updates and full checkpoints every 64. The CIP validator checked PC, block and scan counts and sampled bytes against the corresponding model. Every run matched with zero major or minor controller faults.
+
+| Cumulative change | Compiled ST instructions | Median blocks | Median scans | Median controller time | p95 controller time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 1,613 | 69 | 5 | 895 µs | 1,100 µs |
+| One dispatcher call per active scan | 1,613 | 69 | 5 | 800.5 µs | 1,030 µs |
+| Group consecutive compare and return pairs | 1,533 | 49 | 4 | 678.5 µs | 951 µs |
+| Propagate register values, simplify guards and skip stack video checks | 1,109 | 49 | 4 | 577 µs | 702 µs |
+
+The table pools 512 updates per row, excluding startup. Controller time fell by 35.5% at the median and 36.2% at p95. The command-to-echo median over loopback CIP moved from 5.555 to 5.375 ms, about 3.2% lower. That interval includes polling and excludes display retrieval. These are emulator results. The physical L61 has not run the optimized build.
+
+Over 256 updates, the optimized translator reduced dispatches from 17,607 to 12,491 and scans from 1,280 to 924. Six of 20 indirect memory checks resolved at compile time. The guard count describes generated sites, not the number of checks taken during a replay. The same input produced matching states with and without optimization on the original Bricks build, Lampbank, both Orbit variants and Chrono. Chrono kept all 48 blocks and reduced indirect fault paths from 83 to 68.
+
+A separate live viewer check compared 260 display snapshots of the final Bricks build, including startup, reset and two post-reset inputs. All 8,358 display bytes, the PC and the block and scan counts matched on every snapshot. Regular updates used a median of four CIP requests. Offline ACD round trips and reference checks also passed for Chrono, Lampbank, tall Orbit and the two alternate Pulse target profiles.
+
 ## Chrono
 
 Use Python 3.12 with PyBoy 2.9.1. Chrono is a generated diagnostic. It exercises all 48 translated blocks with the sequence below. Its timer increments `$C003` four times per frame after the first VBlank. `$C004` is a packed decimal frame counter. The active bank stores its code identifier, direct read and indexed read at `$C005–$C007`. Each call uses the same logical entry at `$4000`.
@@ -18,6 +47,8 @@ Both the timer heartbeat and the bank-dependent bytes matched PyBoy over 300 upd
 The regular Chrono project passed Studio 20.01 export verification. On the paced emulated L61 v20.12.79, the live client verified all 65,536 ROM bytes before startup. It matched 128 updates with full checkpoints every 32, including the final update. Steady frames used 38 blocks over three scans. Median controller time was 2.215 ms and p95 was 4.733 ms. A separate 292-snapshot streaming run matched display bytes, PC, blocks and scans across reset and restart. The median was four CIP requests per regular update. No major or minor faults were reported. Physical L61 execution of Chrono remains untested.
 
 ## Comparing flag calculations
+
+This section records the earlier flag experiment at `7a306cd`. Later block optimization changes the instruction counts.
 
 `tools.roundtrip --compare-flags` mints both variants, converts them back, checks their source and cartridge bytes, runs `acd refcheck` and prints compiler counters. Both variants of both projects had zero dangling references, no mint warnings and no withheld content with acd_go v0.7.524.
 
@@ -126,6 +157,8 @@ python3.12 -m venv .venv
 By default each 150-update sequence holds Right for 60, Left for 60 and neither for 30. Override it with `--keys` or `--buttons`. The sequence repeats for the requested frame count.
 
 The comparison tool observes the decoded VBlank exit loops during startup with PyBoy hooks. It counts each wait once, allows up to 120 ticks for three yields and checks their continuation addresses against the model. It removes the hooks before testing inputs. The current examples take five reference ticks to reach three yields. The tool compares VRAM, WRAM, OAM, LCDC, scroll offsets and the three palettes. Each completed LCD image shows the previous update. An extra reference tick checks the final 23,040 pixels. This procedure assumes one yield per display update after startup. It does not compare every CPU register or establish cycle accuracy.
+
+The original measurements below predate the block optimizations.
 
 | Measurement | Pulse | Bricks |
 | --- | ---: | ---: |

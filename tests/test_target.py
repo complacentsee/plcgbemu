@@ -27,7 +27,10 @@ class ProfileTests(unittest.TestCase):
                     x.text for x in tree.findall('.//Routine[@Name="StepScan"]//Line')
                 )
                 self.assertIn("GbInit := GbInit + 128;", scheduler)
-                self.assertIn("GbCount < 8", scheduler)
+                execute = "\n".join(
+                    x.text for x in tree.findall('.//Routine[@Name="ExecuteBlock"]//Line')
+                )
+                self.assertIn("GbCount < 8", execute)
                 self.assertIn("GbScans >= 2048", scheduler)
 
     def test_reject_invalid(self):

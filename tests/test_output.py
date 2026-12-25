@@ -33,11 +33,20 @@ class LogixTests(unittest.TestCase):
             ["XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);"],
         )
         self.assertEqual(self.xml.findall(".//Module"), [])
-        self.assertIn(f"GbCount < {DEFAULT.schedule.blocks_per_scan}", logix.main())
+        execute = "\n".join(
+            line.text for line in self.xml.findall('.//Routine[@Name="ExecuteBlock"]//Line')
+        )
+        self.assertIn(f"GbCount < {DEFAULT.schedule.blocks_per_scan}", execute)
+        self.assertIn("(GbYield = 0) AND (GbFault = 0)", execute)
+        self.assertLess(execute.index("GbFaultPC := GbPC"), execute.index("CASE GbPC"))
+        self.assertLess(execute.index("END_CASE;"), execute.index("GbCount := GbCount + 1;"))
+        self.assertLess(execute.index("GbCount := GbCount + 1;"), execute.index("END_WHILE;"))
+        self.assertNotIn("JSR(", execute)
+        self.assertEqual(logix.main().count("JSR(ExecuteBlock"), 1)
         self.assertIn(f"GbScans >= {DEFAULT.schedule.max_scans}", logix.main())
         self.assertLess(logix.main().index("GbDone := 0;"), logix.main().index("JSR(ExecuteBlock"))
         self.assertLess(
-            logix.main().index("END_WHILE;"), logix.main().index("GbDone := GbRequest;")
+            logix.main().index("JSR(ExecuteBlock"), logix.main().index("GbDone := GbRequest;")
         )
 
     def test_one_dispatch_label_per_block(self):

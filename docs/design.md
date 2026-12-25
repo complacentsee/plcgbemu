@@ -26,7 +26,15 @@ flowchart TD
 1. [Decode](../plcgb/decode.py) follows reachable control flow from address `0x0100`. A call contributes its destination and return site. A conditional jump contributes both possible successors. Unreachable tile and map data stay data.
 2. Split at branch targets, transfers and every 12 decoded sites at most. Cap the whole translation at 1,024 sites. Reject unsupported reachable opcodes, overlapping instruction ranges and jumps outside the supported program window. A recognized polling loop counts as one site.
 3. [Lower](../plcgb/compiler.py) each instruction into arithmetic, memory accesses and branches. Registers live in DINTs. Writes mask back to 8 or 16 bits. The extra bits keep carries and borrows visible without overflowing the PLC. Division used for shifts discards the low bits first.
-4. [Run the operations locally](../plcgb/model.py) or [emit Structured Text](../plcgb/logix.py). A CASE on the guest PC dispatches one straight-line block at a time. A guest CALL puts a little-endian return address in high RAM. Guest call depth does not consume Logix subroutine depth.
+4. [Run the operations locally](../plcgb/model.py) or [emit Structured Text](../plcgb/logix.py). A CASE on the guest PC dispatches one bounded block at a time. A guest CALL puts a little-endian return address in high RAM. Guest call depth does not consume Logix subroutine depth.
+
+### Dispatch and local optimization
+
+`StepScan` starts the block counter and calls `ExecuteBlock` once per active scan. The latter owns the loop around the PC selector. It records the current guest PC before each dispatch and checks the block budget, yield and fault before starting another. Guest CALL and RET still use the checked high RAM stack.
+
+A run of `CP n` followed by `RET Z` can share a return path. Every early match produces the same arithmetic flags. On a miss the compiler executes the final comparison with its original return condition, which can also be an unconditional RET. A group still fits within 12 decoded sites. The decoder stops at independently reachable entries, including branch destinations, CALL continuations and switchable bank boundaries. A grouped block can therefore change the block and scan counts in a trace. Regenerate traces when changing compiler versions.
+
+The [local optimizer](../plcgb/optimize.py) tracks constants and register copies within one block. Changing a source invalidates its aliases. At a branch join only facts that hold on both paths survive. A known address can resolve an indirect access at compile time, including the fault path for an invalid address. Unknown addresses retain the runtime checks. The optimizer removes scalar stores overwritten on every path before a read. Memory writes stay in order, and reads always use current memory. High RAM stack writes bypass display logging because their addresses cannot touch the display.
 
 ### Guest compatibility
 
@@ -34,7 +42,7 @@ The [instruction encoding](https://github.com/gbdev/pandocs/blob/master/src/CPU_
 
 The decoder accepts 226 unprefixed opcodes plus all 256 CB encodings. The latter include rotates, shifts, swap, bit tests, reset and set for all registers and guarded HL operands. Conditional calls share the return-address checks used by ordinary calls. AF, BC, DE and HL can be pushed and popped. Loading SP accepts only high RAM addresses from $FF80 through $FFFE. POP AF ignores the low nibble of F. DAA consumes the subtraction, half-carry and carry bits. The second frame mode supports DI, EI, HALT and RETI under the conditions below.
 
-The compiler keeps the zero predicate and carry separately. `GbNH` stores subtraction and half-carry at their packed flag positions. If no reachable instruction reads these bits, the compiler removes their redundant calculations. Otherwise it walks each block backwards and drops only writes overwritten before a read. It treats flags as live at block exits, including branches, calls and interrupts. The eager comparison build preserves every calculation. This optimization changes neither the block budget nor the scan schedule.
+The compiler keeps the zero predicate and carry separately. `GbNH` stores subtraction and half-carry at their packed flag positions. If no reachable instruction reads these bits, the compiler removes their redundant calculations. Otherwise it walks each block backwards and drops only writes overwritten before a read. It treats flags as live at block exits, including branches, calls and interrupts. The eager comparison build retains N/H writes in the selected lowering. This optimization changes neither the block budget nor the scan schedule.
 
 The compatibility report distinguishes statically reachable blocks from those entered by the model under a specific input sequence. Full block coverage can still miss branch outcomes, invalid indirect addresses and timing-sensitive behavior.
 

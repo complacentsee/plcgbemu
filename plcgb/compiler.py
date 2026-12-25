@@ -5,6 +5,7 @@ from . import timer
 from .ir import Branch, CopyOam, mem
 from .ir import Expr as E
 from .ir import Store as S
+from .optimize import simplify
 
 REGS = ("GbB", "GbC", "GbD", "GbE", "GbH", "GbL", None, "GbA")
 SCALARS = [s for s in REGS if s] + [
@@ -417,9 +418,25 @@ def flag_write(action):
     )
 
 
-def compile_rom(rom, *, eager_flags=False):
+def lower_comparisons(block, keep_nh):
+    # All taken RET Z paths set identical flags. A miss must leave the
+    # exact subtraction from the last comparison, including half-borrow.
+    checks = [E("=", A, ins.arg) for ins in block[:-2:2]]
+    match = checks[0]
+    for test in checks[1:]:
+        match = E("OR", match, test)
+    hit = [S(NZ, 0), S(CY, 0)]
+    miss = lower(block[-2])
+    if keep_nh:
+        hit.append(S(NH, 64))
+    else:
+        miss = [a for a in miss if not flag_write(a)]
+    return [Branch(match, hit, miss), *lower(block[-1])]
+
+
+def compile_rom(rom, *, eager_flags=False, combine=True, optimize=True):
     code = {}
-    blocks = d.discover(rom)
+    blocks = d.discover(rom, combine=combine)
     timed = d.TIMER in blocks
 
     def access(address, source=None, dest=A):
@@ -427,6 +444,9 @@ def compile_rom(rom, *, eager_flags=False):
 
     observable = any(i.op in (0x27, 0xF5) for b in blocks.values() for i in b)
     for pc, block in blocks.items():
+        if len(block) > 2 and d.compare_returns(block):
+            code[pc] = lower_comparisons(block, observable or eager_flags)
+            continue
         actions = []
         # Treat every block exit as live when a consumer exists, including RET,
         # indirect continuations and HALT. Kill only unconditional local writes.
@@ -445,5 +465,5 @@ def compile_rom(rom, *, eager_flags=False):
                 raise d.Unsupported(f"at ${ins.pc:04X}: {error}") from error
         if block[-1].op not in d.ENDS:
             actions.append(S(PC, block[-1].end))
-        code[pc] = actions
+        code[pc] = simplify(actions) if optimize else actions
     return code

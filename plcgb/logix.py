@@ -5,6 +5,7 @@ from xml.etree import ElementTree as ET
 from . import timer
 from .compiler import SCALARS, compile_rom
 from .decode import TIMER
+from .ir import Expr
 from .model import IO, RESET
 from .target import DEFAULT
 
@@ -20,6 +21,9 @@ VIDEO_VERSION = 47001
 
 def record_video(pad, address):
     """Record committed display writes, including those under an indirect bus guard."""
+    if address in ("GbSP", Expr("+", "GbSP", 1)):
+        # PUSH and CALL already check that both destinations are in high RAM.
+        return
     if isinstance(address, int):
         if not (
             0x8000 <= address < 0xA000
@@ -40,6 +44,16 @@ def record_video(pad, address):
     yield f"{pad}    END_IF;"
     yield f"{pad}    GbCursor := GbCursor + 1;"
     yield f"{pad}END_IF;"
+
+
+def execute_scan(code, banked, schedule):
+    """Run one bounded batch per JSR. Check fault and yield after each block."""
+    yield f"WHILE (GbCount < {schedule.blocks_per_scan}) AND (GbYield = 0) AND (GbFault = 0) DO"
+    yield "    GbFaultPC := GbPC;"
+    for line in dispatch(code, banked):
+        yield "    " + line
+    yield "    GbCount := GbCount + 1;"
+    yield "END_WHILE;"
 
 
 def dispatch(code, banked=False):
@@ -110,11 +124,7 @@ ELSIF GbFault = 0 THEN
     IF GbRequest <> 0 THEN
         GbCount := 0;
         GbScans := GbScans + 1;
-        WHILE (GbCount < {schedule.blocks_per_scan}) AND (GbYield = 0) AND (GbFault = 0) DO
-            GbFaultPC := GbPC;
-            JSR(ExecuteBlock,0);
-            GbCount := GbCount + 1;
-        END_WHILE;
+        JSR(ExecuteBlock,0);
         GbBlocks := GbBlocks + GbCount;
         IF GbFault = 0 THEN
             IF GbYield <> 0 THEN
@@ -240,7 +250,7 @@ def project(rom, target=DEFAULT, *, eager_flags=False):
     for name, lines in [
         ("BeginRun", reset_lines(banked, timed)),
         ("StepScan", main(target.schedule).splitlines()),
-        ("ExecuteBlock", dispatch(code, banked)),
+        ("ExecuteBlock", execute_scan(code, banked, target.schedule)),
     ]:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")
         for number, line in enumerate(lines):

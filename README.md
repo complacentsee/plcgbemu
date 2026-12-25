@@ -6,6 +6,8 @@ PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix 
 
 [Project design](docs/design.md) · [Reproduce the experiments](docs/validation.md) · [Live CIP validation](docs/validation.md#live-cip-validation)
 
+[Block optimization measurements](docs/validation.md#block-optimization) cover controller time and compiled instruction counts. To check a cartridge offline, run `python3 -m tools.block_cost --rom build/chrono.gb` after building Chrono. Regenerate saved traces with the same translator revision used to build the PLC project.
+
 ## Try Orbit
 
 [Orbit](examples/orbit.py) is a small interactive demo of VBlank interrupts, mirrored RAM and sprite DMA. It needs only Python 3.12 or later.

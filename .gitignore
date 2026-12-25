@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+build/
+*.gb
+*.gbc
+*.sav
+*.sym
+*.o
+*.ACD
+*.L5X
+*.bin
+*.rom
+.env*
+.ruff_cache/

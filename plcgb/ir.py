@@ -1,0 +1,82 @@
+"""Small shared IR. The model evaluates it and the Logix backend prints it."""
+
+import operator
+from dataclasses import dataclass
+
+OPS = {
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "/": operator.floordiv,
+    "AND": operator.and_,
+    "OR": operator.or_,
+    "XOR": operator.xor,
+    "=": operator.eq,
+    "<>": operator.ne,
+    "<": operator.lt,
+    ">": operator.gt,
+}
+
+
+@dataclass(frozen=True)
+class Expr:
+    op: str
+    left: object
+    right: object = None
+
+    def __str__(self):
+        if self.op == "[]":
+            return f"GbMem[{self.left}]"
+        return f"({self.left} {self.op} {self.right})"
+
+
+def mem(index):
+    return Expr("[]", index)
+
+
+def value(x, state):
+    if isinstance(x, int):
+        return x
+    if isinstance(x, str):
+        return state[x]
+    a = value(x.left, state)
+    if x.op == "[]":
+        return state["GbMem"][a]
+    return OPS[x.op](a, value(x.right, state))
+
+
+@dataclass
+class Store:
+    target: object
+    source: object
+
+    def run(self, state):
+        n = value(self.source, state)
+        if isinstance(self.target, str):
+            state[self.target] = n
+        else:
+            state["GbMem"][value(self.target.left, state)] = n
+
+    def st(self, pad):
+        yield f"{pad}{self.target} := {self.source};"
+
+
+@dataclass
+class Branch:
+    cond: Expr
+    yes: list
+    no: list
+
+    def run(self, state):
+        for action in self.yes if value(self.cond, state) else self.no:
+            action.run(state)
+
+    def st(self, pad):
+        yield f"{pad}IF {self.cond} THEN"
+        for action in self.yes:
+            yield from action.st(pad + "    ")
+        if self.no:
+            yield pad + "ELSE"
+            for action in self.no:
+                yield from action.st(pad + "    ")
+        yield pad + "END_IF;"

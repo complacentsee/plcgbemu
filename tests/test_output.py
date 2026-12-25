@@ -1,0 +1,98 @@
+import unittest
+from http.client import HTTPConnection
+from threading import Thread
+from xml.etree import ElementTree as ET
+
+from plcgb import display, logix, viewer
+from plcgb.model import BUDGET, MAX_SCANS, Machine
+from plcgb.probe import pulse
+
+
+class LogixTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.xml = ET.fromstring(logix.project(pulse()))
+
+    def test_memory_layout_and_access(self):
+        tags = {t.get("Name"): t for t in self.xml.findall(".//Tag")}
+        self.assertEqual(
+            [k for k, v in tags.items() if v.get("ExternalAccess") == "Read/Write"], ["GbCommand"]
+        )
+        self.assertEqual(tags["GbMem"].get("Dimensions"), "65536")
+        self.assertEqual(tags["GbMem"].get("ExternalAccess"), "Read Only")
+        self.assertEqual(tags["GbRom"].get("Dimensions"), "32768")
+        self.assertEqual(tags["GbRom"].get("ExternalAccess"), "None")
+        self.assertEqual(bytes(int(e.get("Value")) for e in tags["GbRom"].iter("Element")), pulse())
+
+    def test_controller_shape(self):
+        self.assertEqual(self.xml.find("Controller").get("ProcessorType"), "1756-L61")
+        self.assertEqual(self.xml.find(".//Task").get("Watchdog"), "500")
+        self.assertEqual(
+            [e.text for e in self.xml.iter("Text")],
+            ["XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);"],
+        )
+        self.assertEqual(self.xml.findall(".//Module"), [])
+        self.assertIn(f"GbCount < {BUDGET}", logix.main())
+        self.assertIn(f"GbScans >= {MAX_SCANS}", logix.main())
+        self.assertLess(logix.main().index("GbDone := 0;"), logix.main().index("JSR(ExecuteBlock"))
+        self.assertLess(
+            logix.main().index("END_WHILE;"), logix.main().index("GbDone := GbRequest;")
+        )
+
+    def test_one_dispatch_label_per_block(self):
+        labels = [
+            int(line.text.strip()[:-1])
+            for line in self.xml.findall('.//Routine[@Name="ExecuteBlock"]//Line')
+            if line.text.strip().endswith(":")
+        ]
+        self.assertEqual(labels, list(Machine(pulse()).code))
+
+
+class DisplayTests(unittest.TestCase):
+    def test_signed_background_and_object_priority(self):
+        m = bytearray(65536)
+        m[0xFF40], m[0xFF47], m[0xFF48] = 0x83, 0xE4, 0xE4
+        m[0x9000] = 0x80
+        m[0x8001] = 0xC0
+        m[0xFE00:0xFE04] = bytes([16, 8, 0, 128])
+        self.assertEqual(display.pixels(m)[:3], bytes([1, 2, 0]))
+        m[0xFE03] = 32
+        self.assertEqual(display.pixels(m)[:8], bytes([1, 0, 0, 0, 0, 0, 2, 2]))
+
+    def test_unsupported_window_and_tall_objects(self):
+        for control in (0xA1, 0x86):
+            m = bytearray(65536)
+            m[0xFF40] = control
+            with self.assertRaises(ValueError):
+                display.pixels(m)
+
+
+class ViewerTests(unittest.TestCase):
+    def test_local_preview(self):
+        with viewer.server(pulse(), 0) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            client = HTTPConnection(server.host, timeout=3)
+            try:
+                client.request("GET", "/")
+                page = client.getresponse()
+                self.assertEqual(page.status, 200)
+                self.assertIn(b"OFFLINE MODEL", page.read())
+                client.request("POST", "/step", b"\x01")
+                reply = client.getresponse()
+                self.assertEqual(reply.status, 403)
+                reply.read()
+                frames = []
+                for path, key in [("/reset", 0), ("/step", 1), ("/step", 2)]:
+                    client.request("POST", path, bytes([key]), {"Origin": "http://" + server.host})
+                    reply = client.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    self.assertEqual(reply.getheader("Scans"), "1")
+                    frames.append(reply.read())
+                self.assertEqual(len(frames[0]), 160 * 144)
+                self.assertNotEqual(frames[0], frames[1])
+                self.assertEqual(frames[0], frames[2])
+            finally:
+                client.close()
+                server.shutdown()
+                thread.join()

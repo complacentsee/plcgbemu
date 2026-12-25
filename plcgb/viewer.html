@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PLCGBemu · Offline monitor</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;background:#161c20;color:#eef0e8;font:15px system-ui,sans-serif;display:grid;place-items:center}
+main{width:min(94vw,530px);padding:18px 0}
+header,.controls,.info{display:flex;align-items:center;justify-content:space-between;gap:7px}
+h1{margin:0;font-size:25px;letter-spacing:-1px}h1 span{color:#ffa554}
+label,small,.readout{font:12px ui-monospace,monospace;letter-spacing:1px;color:#a9babf}
+label{display:flex;align-items:center;gap:8px}
+label:before{content:'';background:#b1d89b;width:8px;height:8px;border-radius:100%}
+section{margin:15px 0;padding:18px;border:1px solid #415158;background:#232d31;border-radius:14px}
+canvas{display:block;width:100%;image-rendering:pixelated;box-shadow:0 0 0 6px #11181d;background:#c9dfa0}
+.info{margin:16px 0;text-align:left}
+.info div{display:grid;gap:6px;flex:1}
+b{font:600 19px ui-monospace,monospace;color:#f1f6ed}
+button{background:#344146;color:inherit;border:1px solid #536268;padding:12px 4px;border-radius:7px;flex:1;cursor:pointer;font:bold 15px system-ui,sans-serif;touch-action:none;user-select:none}
+button[data-key]{font-size:20px;line-height:20px}
+button:active,button.on{background:#ffa554;color:#131c22}
+p{font-size:13px;color:#a9babf;margin-bottom:0;line-height:1.5}
+@media(max-width:420px){small,label{font-size:10px}section{padding:12px}button{font-size:13px}}
+</style>
+<main>
+<header><h1>PLC<span>GB</span>emu</h1><label>OFFLINE MODEL</label></header>
+<section><canvas width="160" height="144" aria-label="Monochrome display"></canvas></section>
+<div class="info">
+<div><small>UPDATE</small><b id="frame">0</b></div>
+<div><small>BLOCKS</small><b id="blocks">—</b></div>
+<div><small>MODEL SCANS</small><b id="scans">—</b></div>
+</div>
+<div class="controls">
+<button data-key="ArrowLeft" aria-label="Left">←</button>
+<button data-key="ArrowRight" aria-label="Right">→</button>
+<button id="pause">Pause</button><button id="step">Step</button><button id="reset">Reset</button>
+</div>
+<p id="message" role="status">Move with ← and →. Space pauses. Step advances one update. This preview runs locally without a PLC.</p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const ctx=document.querySelector('canvas').getContext('2d');
+const image=ctx.createImageData(160,144);
+const palette=[[201,223,160],[131,171,120],[58,101,86],[21,50,49]];
+const keys={ArrowRight:1,ArrowLeft:2,ArrowUp:4,ArrowDown:8,z:16,x:32,Shift:64,Enter:128};
+let mask=0,count=0,paused=false,reset=true,step=false;
+const normal=el('message').textContent;
+function press(key,down){
+  if (!Object.hasOwn(keys,key)) return;
+  mask=down?mask|keys[key]:mask&~keys[key];
+  document.querySelector('[data-key="'+key+'"]')?.classList.toggle('on',down);
+}
+function pause(v){paused=v;el('pause').textContent=v?'Resume':'Pause'}
+el('pause').onclick=()=>pause(!paused);
+el('step').onclick=()=>{pause(true);step=true};
+el('reset').onclick=()=>{reset=true;step=false;el('message').textContent=normal};
+window.onkeydown=e=>{
+ if(e.code==='Space'){e.preventDefault();if(!e.repeat)pause(!paused)}
+ if(Object.hasOwn(keys,e.key)){e.preventDefault();press(e.key,true)}
+};
+window.onkeyup=e=>press(e.key,false);
+window.onblur=()=>Object.keys(keys).forEach(key=>press(key,false));
+for(const button of document.querySelectorAll('[data-key]')){
+ button.onpointerdown=e=>{button.setPointerCapture(e.pointerId);press(button.dataset.key,true)};
+ button.onlostpointercapture=()=>press(button.dataset.key,false);
+}
+async function loop(){
+ const start=performance.now();
+ if(reset||step||!paused){
+  const init=reset;reset=false;step=false;
+  try{
+   const res=await fetch(init?'/reset':'/step',{method:'POST',body:new Uint8Array([init?0:mask])});
+   if(!res.ok)throw Error(res.statusText);
+   const data=new Uint8Array(await res.arrayBuffer());
+   if(data.length!==160*144)throw Error('Incomplete frame');
+   for(let i=0;i<data.length;i++){
+    image.data.set(palette[data[i]],4*i);image.data[4*i+3]=255;
+   }
+   ctx.putImageData(image,0,0);
+   count=init?0:count+1;
+   el('frame').textContent=count;
+   el('blocks').textContent=res.headers.get('Blocks');
+   el('scans').textContent=res.headers.get('Scans');
+  }catch(error){pause(true);el('message').textContent=error.message+' — reset to retry.'}
+ }
+ setTimeout(loop,Math.max(1,1000/30-(performance.now()-start)));
+}
+loop();
+</script>
+</html>

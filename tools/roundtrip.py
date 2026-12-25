@@ -1,4 +1,4 @@
-"""Optional acd_go v20 offline acceptance check for a freshly generated image."""
+"""Optional acd_go offline acceptance check for a freshly generated image."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 from plcgb.logix import project
 from plcgb.probe import pulse
+from plcgb.target import DEFAULT, load
 
 
 def require(ok, reason):
@@ -20,6 +21,12 @@ def validate(source, exported, rom, report):
     require(not report["warnings"], f"mint warnings: {report['warnings']}")
     require(report["counters"]["st-routines-compiled"]["n"] == 3, "missing ST compilation")
     require(not report["gaps_by_class"]["withheld"], "mint withheld content")
+
+    for attr in ("ProcessorType", "MajorRev", "MinorRev"):
+        require(
+            source.find("Controller").get(attr) == exported.find("Controller").get(attr),
+            f"controller {attr} changed",
+        )
 
     def shape(root):
         return {
@@ -50,12 +57,12 @@ def validate(source, exported, rom, report):
     print("Mint accounting:", report["gaps_by_class"])
 
 
-def run(acd, rom):
+def run(acd, rom, target=DEFAULT):
     with TemporaryDirectory() as folder:
         path = Path(folder)
         src, dst = path / "Source.L5X", path / "Export.L5X"
         image, report = path / "Test.ACD", path / "counts.json"
-        src.write_bytes(project(rom))
+        src.write_bytes(project(rom, target))
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
         subprocess.run([acd, "convert", image, dst], check=True)
         validate(ET.parse(src), ET.parse(dst), rom, json.loads(report.read_text()))
@@ -65,5 +72,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--acd", default="acd")
     cli.add_argument("--rom", type=Path)
+    cli.add_argument("--profile", type=Path)
     args = cli.parse_args()
-    run(args.acd, args.rom.read_bytes() if args.rom else pulse())
+    target = load(args.profile)
+    run(args.acd, args.rom.read_bytes() if args.rom else pulse(), target)

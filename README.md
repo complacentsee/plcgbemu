@@ -1,10 +1,10 @@
 # PLCGBemu
 
-Can a 1756-L61 run a Game Boy program in its own logic engine? This prototype translates a small subset of the original monochrome Game Boy CPU (SM83) into Logix v20 Structured Text with a ladder entry point. It builds one controller project per cartridge.
+PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix Structured Text with a ladder entry point. Each compatible cartridge becomes its own controller project. Game state, input and graphics memory live on the PLC. The interactive browser preview runs the same translated operations in Python.
 
-**Current result** — the offline model matched PyBoy for 800 updates of the soundless [Unbricked tutorial's bricks stage](https://github.com/gbdev/gb-asm-tutorial/tree/702fe91e997a1a1defd5d1ab0333f4cb300add85/unbricked/bricks), including every displayed pixel. Both that build and the included Pulse diagnostic passed an offline L5X → ACD → L5X check. Controller execution, memory use and real-time speed remain unmeasured.
+**Physical result** — a 1756-L61/B on firmware 20.12 ran startup and 300 updates of the soundless [Unbricked tutorial’s bricks stage](https://github.com/gbdev/gb-asm-tutorial/tree/702fe91e997a1a1defd5d1ab0333f4cb300add85/unbricked/bricks) with no mismatches or faults. Median controller time was **5.096 ms per update**. Median command-to-echo time over CIP was **19.979 ms** before graphics reads. See [measurements and limits](docs/validation.md#controller-results).
 
-[Project design](docs/design.md) · [Reproduce the experiments](docs/validation.md) · [First controller test](docs/design.md#first-controller-test)
+[Project design](docs/design.md) · [Reproduce the experiments](docs/validation.md) · [Live CIP validation](docs/validation.md#live-cip-validation)
 
 ## Try the model
 
@@ -27,7 +27,7 @@ python3 -m plcgb trace --keys ..RRRRLL
 python3 -m plcgb build
 ```
 
-The trace prints the program counter, blocks, modeled scans, heartbeat and sprite position. It writes a grayscale snapshot to `build/frame.pgm`. The build writes `build/PlcGbEmu.L5X`. No command connects to a controller. Treat the project as experimental offline output.
+The trace prints the program counter, blocks, modeled scans, heartbeat and sprite position. It writes a grayscale snapshot to `build/frame.pgm`. The build writes `build/PlcGbEmu.L5X`. These commands run offline. The separate Go validator connects only to an explicitly selected controller.
 
 To try the external test target, [assemble the bricks stage](docs/validation.md#external-test-cartridge), then run the following.
 
@@ -36,4 +36,18 @@ python3 -m plcgb play --rom build/bricks.gb
 python3 -m plcgb build --rom build/bricks.gb --out build/bricks
 ```
 
-Only a small ROM-only profile is supported. The project omits audio, cartridge banking, interrupts, cycle timing and a full pixel processor. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.
+## Screen other programs
+
+Run the offline checker on one or more ROMs. Without paths it tests Pulse.
+
+```sh
+python3 -m tools.compat build/*.gb
+python3 -m tools.compat --buttons "01 01 02 00" --profile profiles/l62-v20.json build/bricks.gb
+python3 -m plcgb build --profile profiles/l62-v20.json --rom build/bricks.gb --out build/l62
+```
+
+Each JSON line reports the first failure or a sampled run. The checker follows reachable code, translates the instructions, executes startup and the selected button sequence, and decodes each display snapshot. The default sequence exercises each joypad bit. A sampled run covers only those inputs. The checker exits nonzero if any image fails.
+
+The initial class is 32 KiB ROM-only DMG programs with supported opcodes and I/O, a reachable end-of-VBlank polling loop and a background or 8×8 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The two alternative profiles have offline coverage only.
+
+The project omits audio, cartridge banking, interrupts, cycle timing and a full pixel processor. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.

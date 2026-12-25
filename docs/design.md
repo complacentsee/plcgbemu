@@ -1,10 +1,10 @@
-# Executing a monochrome Game Boy program on the L61
+# Executing a monochrome Game Boy program on Logix
 
 ## Question and scope
 
-How many bounded Logix scans does one game update consume, and how much time remains to publish its display? The first milestone is correct execution of a small, fixed program. Rack Zero's frame rate cannot answer this question because cached views skip much of its work.
+How many bounded Logix scans does one game update consume, and how much time remains to publish its display? The compatibility checker tests each candidate against the same instruction, memory and frame rules. Rack Zero's frame rate cannot answer this question because cached views skip much of its work.
 
-This design keeps guest registers, control flow, RAM, input processing and graphics memory on the controller. The current preview evaluates the same translated operations in Python. Its display decoder runs on the host. A live CIP bridge and controller-side pixel composition are separate milestones.
+This design keeps guest registers, control flow, RAM, input processing and graphics memory on the controller. The current preview evaluates the same translated operations in Python. Its display decoder runs on the host. The [CIP validator](../live/main.go) reads real controller memory and compares it with the model. The interactive viewer still uses the model.
 
 ```mermaid
 flowchart TD
@@ -16,8 +16,9 @@ flowchart TD
     M --> V[Compare memory and visible pixels]
     P --> V
     L --> A[Offline ACD round trip]
-    A -. planned .-> C[Isolated L61 execution]
-    C -. snapshot .-> V
+    A --> C[Studio and isolated L61 execution]
+    C --> S[CIP state comparison]
+    M --> S
 ```
 
 ## Compilation
@@ -27,9 +28,13 @@ flowchart TD
 3. [Lower](../plcgb/compiler.py) each instruction into arithmetic, memory accesses and branches. Registers live in DINTs. Writes mask back to 8 or 16 bits. The extra bits keep carries and borrows visible without overflowing the PLC. Division used for shifts discards the low bits first.
 4. [Run the operations locally](../plcgb/model.py) or [emit Structured Text](../plcgb/logix.py). A CASE on the guest PC dispatches one straight-line block at a time. A guest CALL puts a little-endian return address in high RAM. Guest call depth does not consume Logix subroutine depth.
 
+### Guest compatibility
+
+The [instruction encoding](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md) supplies the operation and operand fields. All eight accumulator operations accept registers, memory at HL and immediate bytes. INC and DEC work on all eight byte operands. Indirect memory operands use the same address guards as loads and stores. The translator never selects rules by a game title, ROM hash or instruction address. The checker reports the first unsupported reachable site or sampled failure. It cannot guarantee that other button sequences will work.
+
 ### Timing shortcut
 
-The target waits for LCD scanline 144 with `LD A,[LY]`, `CP 144`, then a carry-conditioned jump back to the same load. The compiler recognizes only the exact eight-byte absolute form, including the back edge. It synthesizes the successful comparison at line 144 on entry or line 0 on exit. Leaving VBlank publishes a snapshot. A disabled LCD at either wait faults in this profile.
+The target waits for LCD scanline 144 with `LD A,[LY]`, `CP 144`, then a carry-conditioned jump back to the same load. The compiler accepts absolute or high-memory loads and either JP or JR carry conditions. The comparison must be against 144 and the jump must target the load exactly. It synthesizes the successful comparison at line 144 on entry or line 0 on exit. Leaving VBlank publishes a snapshot. A disabled LCD at either wait faults in this profile.
 
 This removes the cost of busy waiting. It cannot preserve sub-frame effects or interrupt timing. Any other direct LY read is rejected. The model tracks the zero predicate and carry. The supported instruction set cannot read the N or H flags. There is no guest clock, timer interrupt or automatic 59.7 Hz scheduler.
 
@@ -39,17 +44,26 @@ This removes the cost of busy waiting. It cannot preserve sub-frame effects or i
 | --- | ---: | ---: | --- |
 | GbRom | 32,768 | 128 KiB | Immutable translation input at startup |
 | GbMem | 65,536 | 256 KiB | Byte-addressed guest space, one unsigned byte per DINT |
+| GbZero | 256 | 1 KiB | Private zero source for the default RAM initialization batch |
 | GbClock | 2 | 8 B | Wall-clock sampling |
 
 The two large arrays use 384 KiB before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the ROM and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
 
 The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Indirect I/O, echo RAM, DMA, banking, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and 8×8 objects, including pixel priority. It rejects the window and tall sprites.
 
+## Target profiles
+
+The SM83 decoder and lowering operate on cartridge bytes. Controller details enter at project generation through [Target](../plcgb/target.py). The JSON profile sets the processor catalog number, the Logix software revision and the project minor revision. For example, 20.01 sets major revision 20 and a separate minor revision of 11 emits a 20.11 project. The lab controller ran firmware 20.12. The emitter does not detect or change installed firmware.
+
+The optional schedule controls three independent limits. Defaults are 16 blocks per scan (range 1–64), 1,024 scans per command (1–65,536) and 256 DINTs per initialization scan (a divisor of 32,768 up to 1,024). The model and trace generator share the block and request limits. Only the controller runs the initialization scans. Smaller blocks-per-scan values can increase latency while reducing work per scan.
+
+The [example profiles](../profiles) exercise project generation across revisions and processors. Each additional controller still needs its own compatibility and timing checks. Changing a profile does not extend the guest instruction set.
+
 ## Request and snapshot protocol
 
 The project has one continuous task, no I/O modules and a 500 ms watchdog. Ladder detects the first scan and calls BeginRun. StepScan accepts one outstanding request, then runs up to 16 blocks per scan. A request may span multiple scans. The scheduler stops at the frame boundary or a fault. A 1,024-scan request limit bounds programs that never yield. Neither bound proves a safe worst-case scan time.
 
-Only `GbCommand` is externally writable. The remaining exposed tags are read-only. A future client must be the sole writer.
+Only `GbCommand` is externally writable. The remaining exposed tags are read-only. The client must be the sole writer.
 
 1. Wait for `GbReady = 1` and check `GbFault = 0`. For a new session send command 256 with all buttons released to initialize the guest.
 2. Pack a positive 23-bit sequence number in bits 8–30. Bits 0–7 select Right, Left, Up, Down, A, B, Select and Start. A set bit denotes a pressed button. Example commands 513 and 768 press Right for one update and release it.
@@ -66,7 +80,7 @@ Only `GbCommand` is externally writable. The remaining exposed tags are read-onl
 
 Faults latch until the next Run initialization. A failed block can partially update guest state. Never publish a faulted snapshot.
 
-## First controller test
+## Controller test procedure
 
 1. Use a disposable emulated L61 with v20 firmware and no physical I/O. Confirm the generated project opens, arrays have the expected sizes and all routines verify. Check the task watchdog and confirm controller fault counts remain unchanged.
 2. Start with Pulse. The first request should read `GbMem[65025] = 84` (object X) and `GbMem[49152] = 0` (heartbeat). After command 513 expect 85 and 1. After 768 expect 85 and 2. Repeat 768 and verify the counter holds.

@@ -2,9 +2,8 @@
 
 from .compiler import SCALARS, compile_rom
 from .decode import ENTRY
+from .target import DEFAULT
 
-BUDGET = 16
-MAX_SCANS = 1024
 RESET = {
     "GbA": 1,
     "GbB": 0,
@@ -21,7 +20,8 @@ IO = {0xFF00: 48, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
 
 
 class Machine:
-    def __init__(self, rom):
+    def __init__(self, rom, schedule=DEFAULT.schedule):
+        self.schedule = schedule
         self.code = compile_rom(rom)
         self.state = dict.fromkeys(SCALARS, 0)
         self.state.update(RESET)
@@ -41,8 +41,9 @@ class Machine:
             raise RuntimeError("fault latched")
         s.update(GbYield=0, GbKeys=keys)
         self.blocks = 0
-        for self.scans in range(1, MAX_SCANS + 1):
-            for _ in range(BUDGET):
+        for scan in range(1, self.schedule.max_scans + 1):
+            self.scans = scan
+            for _ in range(self.schedule.blocks_per_scan):
                 pc = s["GbPC"]
                 self.blocks += 1
                 if pc not in self.code:

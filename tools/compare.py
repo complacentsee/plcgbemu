@@ -9,10 +9,11 @@ from pyboy import PyBoy
 from plcgb.display import pixels
 from plcgb.model import Machine
 from plcgb.probe import pulse
+from plcgb.target import DEFAULT, load
 
 
-def compare(rom, frames, folder):
-    machine = Machine(rom)
+def compare(rom, frames, folder, schedule=DEFAULT.schedule):
+    machine = Machine(rom, schedule)
     cart = folder / "test.gb"
     cart.write_bytes(rom)
     # Minimal original entry shim. Set SP, enable LCD, unmap at PC=0100.
@@ -78,8 +79,12 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--rom", type=Path)
     cli.add_argument("--frames", type=int, default=60)
+    cli.add_argument("--profile", type=Path)
     args = cli.parse_args()
+    target = load(args.profile)
     if args.frames < 1:
         cli.error("expected a positive number of frames")
     with TemporaryDirectory() as tmp:
-        compare(args.rom.read_bytes() if args.rom else pulse(), args.frames, Path(tmp))
+        compare(
+            args.rom.read_bytes() if args.rom else pulse(), args.frames, Path(tmp), target.schedule
+        )

@@ -16,3 +16,11 @@ jobs:
       - run: python -m plcgb build
       - run: 'python -m pip install --only-binary=:all: pyboy==2.9.1'
       - run: python -m tools.compare --frames 300
+      - run: python -m tools.compare_alu
+      - run: python -m tools.compat --profile profiles/l61-v19.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: live/go.mod
+          cache-dependency-path: live/go.sum
+      - run: go test -race ./... && go vet ./...
+        working-directory: live

@@ -161,29 +161,42 @@ def lower(ins):
         if src is None:
             return bus(pair("HL"), dest=dest)
         return [S(dest, src)]
-    if op in (0x05, 0x3C, 0x3D):
-        reg = "GbB" if op == 0x05 else A
-        return [S(reg, mask(E("+" if op == 0x3C else "-", reg, 1))), S(NZ, reg)]
-    if op in (0xB8, 0xFE, 0x95, 0xD6):
-        rhs = {0xB8: "GbB", 0x95: "GbL"}.get(op, arg)
-        code = [S(NZ, E("-", A, rhs)), bit(CY, E("<", NZ, 0))]
-        if op in (0x95, 0xD6):
-            code.append(S(A, mask(NZ)))
+    if op < 0x40 and op & 7 in (4, 5):
+        reg = REGS[(op >> 3) & 7]
+        dest = reg or TMP
+        code = [] if reg else bus(pair("HL"), dest=TMP)
+        code.extend([S(dest, mask(E("-" if op & 1 else "+", dest, 1))), S(NZ, dest)])
+        if not reg:
+            code.extend(bus(pair("HL"), TMP))
         return code
-    if op in (0x80, 0x85, 0x8C, 0xC6):
-        rhs = {0x80: "GbB", 0x85: "GbL", 0x8C: E("+", "GbH", CY)}.get(op, arg)
-        return [S(TMP, E("+", A, rhs)), bit(CY, E(">", TMP, 255)), S(A, mask(TMP)), S(NZ, A)]
+    if op in d.ALU_REG or op in d.ALU_IMM:
+        rhs = REGS[op & 7] if op in d.ALU_REG else arg
+        if rhs is None:
+            return bus(pair("HL"), dest=TMP) + alu((op >> 3) & 7, TMP)
+        return alu((op >> 3) & 7, rhs)
     if op == 0xCB3F:
         return [S(CY, mask(A, 1)), S(A, E("/", mask(A, 254), 2)), S(NZ, A)]
-    result = {
-        0xAF: 0,
-        0xA8: E("XOR", A, "GbB"),
-        0xA0: mask(A, "GbB"),
-        0xE6: mask(A, arg),
-        0xB1: E("OR", A, "GbC"),
-        0xF6: E("OR", A, arg),
-        0xCB37: E("+", E("*", mask(A, 15), 16), E("/", mask(A, 240), 16)),
-    }[op]
+    if op == 0xCB37:
+        result = E("+", E("*", mask(A, 15), 16), E("/", mask(A, 240), 16))
+        return [S(A, result), S(NZ, A), S(CY, 0)]
+    raise d.Unsupported(f"unimplemented opcode ${op:02X}")
+
+
+def alu(operation, rhs):
+    """Lower ADD, ADC, SUB, SBC, AND, XOR, OR and CP for any byte source."""
+    if operation in (1, 3):
+        rhs = E("+", rhs, CY)
+    if operation in (0, 1):
+        return [S(TMP, E("+", A, rhs)), bit(CY, E(">", TMP, 255)), S(A, mask(TMP)), S(NZ, A)]
+    if operation in (2, 3, 7):
+        code = [S(NZ, E("-", A, rhs)), bit(CY, E("<", NZ, 0))]
+        if operation != 7:
+            code.append(S(A, mask(NZ)))
+        if operation == 3:
+            # SBC can produce -256, which sets both the borrow and zero flags.
+            code.append(S(NZ, A))
+        return code
+    result = 0 if operation == 5 and rhs == A else E(("AND", "XOR", "OR")[operation - 4], A, rhs)
     return [S(A, result), S(NZ, A), S(CY, 0)]
 
 

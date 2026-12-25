@@ -64,3 +64,64 @@ python3 -m tools.roundtrip --acd acd --rom build/bricks.gb
 Both experiments produced three compiled Structured Text routines, the two-rung ladder entry, no mint warnings and no withheld content. The verifier also checks the tag types, sizes, access, source lines and every ROM byte after conversion back to L5X. The mint reports 15 unmeasured and 7 unresolved accounting entries. These include controller metadata and ordering details. A successful file round trip cannot certify executable behavior or Studio acceptance.
 
 The v20 first-scan contact lives in ladder because the initial Structured Text version produced an unresolved operand in the tested converter. An older local executable also dropped the 65,536-element dimension. Inspect warnings and counters even when a converter writes an ACD file successfully.
+
+## Live CIP validation
+
+Use a dedicated test controller without connected machinery. Independently verify the destination, project, memory, watchdog and mode before running a trace. The [Go client](../live) has no default address, deployment function or mode controls. Read-only status is the default. The execute flag enables writes to one tag, `GbCommand`. Ensure there is only one writer.
+
+Use Go 1.22 or later. Generate a trace from the **same** ROM and profile as the running project. Omit `--rom` to test Pulse. Keep traces private because the header includes a copy of the cartridge. Set `PLC_ADDR` to the test controller's address or host:port.
+
+```sh
+mkdir -p build
+(cd live && go test ./... && go build -o ../build/live .)
+python3 -m tools.live_trace --rom build/bricks.gb \
+  --keys "$(python3 -c 'print(("R"*60+"L"*60+"."*30)*2)')" \
+  --full-every 50 > build/trace.jsonl
+build/live -controller "$PLC_ADDR" -slot 0
+```
+
+Start with a newly initialized session, ready = 1, command = done = 0, and no faults. The client checks all 32 KiB of ROM in guest memory before sending command 256. Each successful result requires a matching command echo, block count, scan count, PC, memory samples and a stable second read. A failure stops the run. Check the exit status before summarizing. Replaying requires a fresh Run initialization.
+
+```sh
+build/live -controller "$PLC_ADDR" -slot 0 -execute < build/trace.jsonl > build/results.jsonl &&
+  python3 -m tools.timing < build/results.jsonl
+```
+
+The default compares full checkpoints on every update. A full checkpoint covers 16,550 bytes across VRAM, WRAM, OAM, LCDC, scrolling and palette registers. A longer interval compares all 160 bytes of OAM and the first 16 bytes of WRAM between checkpoints. Startup and the last update always use full checkpoints. The client does not compare every register or render pixels.
+
+`FrameUs` comes from the PLC clock. `RoundTripUs` runs from the start of the write until the client reads the echo, including polling delays. Both exclude snapshot reads. The validation loop makes many sequential reads and does not measure interactive frame rate.
+
+## Controller results
+
+The Bricks project used the default L61 target, 16 blocks per scan and Logix 20.01. The initial Pulse project opened and exported correctly but failed Studio download with `RxSTX_E_INVALID_FUNC`. Replacing the RAM initialization `FLL` with `COP` from a private zero-filled array resolved that failure. This finding applies to the tested toolchain. It does not establish a general firmware restriction on `FLL`.
+
+Both revised projects passed Studio export checks and ran on a paced emulated L61. Pulse matched startup and three updates, each with a full checkpoint. The same Bricks ACD then ran on the dedicated physical L61/B in Remote Run. Its online export matched the routines, memory layout, permissions and cartridge. The physical test used no controller emulator data.
+
+| Bricks metric | Paced emulated L61 | Physical L61/B |
+| --- | ---: | ---: |
+| Firmware | 20.12.79 | 20.12 |
+| Startup after memory initialization | 26.817 ms | 182.932 ms |
+| Startup blocks / scans | 1,199 / 75 | 1,199 / 75 |
+| Matched updates after startup | 300 | 300 |
+| Blocks / scans per update | 64–72 / 4–5 | 64–72 / 4–5 |
+| PLC time, median | 0.813 ms | 5.096 ms |
+| PLC time, p95 | 0.940 ms | 5.687 ms |
+| PLC time, maximum | 1.362 ms | 6.157 ms |
+| Command to echo, median | 5.771 ms | 19.979 ms |
+| Command to echo, p95 | 10.548 ms | 35.951 ms |
+
+The client verified the entire cartridge before writing. It compared seven full checkpoints including startup and 294 smaller samples. All matched the model. Guest faults and controller major and minor fault counts remained zero. Update statistics exclude startup and use nearest-rank p95. The emulated controller ran substantially faster than this L61, so use the hardware column for planning. Neither test measured delivered display FPS or individual task scan duration.
+
+The cartridge SHA-256 was `bfe7dc4adbbc40a108b4d8e94a023df2cf3840415663f8651f0af0cfc83116bc`. After initialization and again after the trace, the physical controller reported identical raw CIP class `0x72` totals `[126464, 524288, 0, 0]` and free counts `[121750, 392832, 0, 0]`. These are pool counters for the loaded controller. No empty-project baseline was taken.
+
+## Portability checks
+
+```sh
+python3 -m tools.roundtrip --acd acd --profile profiles/l61-v19.json
+python3 -m tools.roundtrip --acd acd --profile profiles/l62-v20.json
+.venv/bin/python -m tools.compare_alu
+```
+
+Both alternative Pulse projects preserved the processor and project revisions, tag shapes, source and ROM through offline conversion. The v19 report had 85 unmeasured and 7 unresolved entries. The L62 v20 report had 15 unmeasured and 7 unresolved. Neither alternate profile has a Studio or hardware run.
+
+The independent PyBoy diagnostic checks 720 accumulator, zero and carry results across 72 encodings, five operand pairs and two carry inputs. The diagnostic uses reference-only instrumentation to save flags. This is an offline instruction test. Hardware coverage is limited to paths taken by the Bricks trace.

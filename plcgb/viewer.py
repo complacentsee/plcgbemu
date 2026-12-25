@@ -5,11 +5,12 @@ from pathlib import Path
 
 from .display import pixels
 from .model import Machine
+from .target import DEFAULT
 
 PAGE = Path(__file__).with_name("viewer.html")
 
 
-def server(rom, port):
+def server(rom, port, schedule=DEFAULT.schedule):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -48,7 +49,7 @@ def server(rom, port):
             if not data:
                 return self.send_error(400)
             if self.path == "/reset":
-                self.server.machine = Machine(rom)
+                self.server.machine = Machine(rom, schedule)
             machine = self.server.machine
             try:
                 machine.frame(data[0])
@@ -59,15 +60,15 @@ def server(rom, port):
                 "application/octet-stream", body, Blocks=machine.blocks, Scans=machine.scans
             )
 
-    machine = Machine(rom)
+    machine = Machine(rom, schedule)
     srv = HTTPServer(("127.0.0.1", port), Handler)
     srv.host = f"127.0.0.1:{srv.server_port}"
     srv.machine = machine
     return srv
 
 
-def serve(rom, port):
-    with server(rom, port) as srv:
+def serve(rom, port, schedule=DEFAULT.schedule):
+    with server(rom, port, schedule) as srv:
         print(f"Offline model: http://{srv.host}/   Ctrl+C to stop", flush=True)
         try:
             srv.serve_forever()

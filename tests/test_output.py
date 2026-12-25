@@ -4,8 +4,9 @@ from threading import Thread
 from xml.etree import ElementTree as ET
 
 from plcgb import display, logix, viewer
-from plcgb.model import BUDGET, MAX_SCANS, Machine
+from plcgb.model import Machine
 from plcgb.probe import pulse
+from plcgb.target import DEFAULT
 
 
 class LogixTests(unittest.TestCase):
@@ -32,8 +33,8 @@ class LogixTests(unittest.TestCase):
             ["XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);"],
         )
         self.assertEqual(self.xml.findall(".//Module"), [])
-        self.assertIn(f"GbCount < {BUDGET}", logix.main())
-        self.assertIn(f"GbScans >= {MAX_SCANS}", logix.main())
+        self.assertIn(f"GbCount < {DEFAULT.schedule.blocks_per_scan}", logix.main())
+        self.assertIn(f"GbScans >= {DEFAULT.schedule.max_scans}", logix.main())
         self.assertLess(logix.main().index("GbDone := 0;"), logix.main().index("JSR(ExecuteBlock"))
         self.assertLess(
             logix.main().index("END_WHILE;"), logix.main().index("GbDone := GbRequest;")

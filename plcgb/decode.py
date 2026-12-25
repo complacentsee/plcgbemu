@@ -13,6 +13,9 @@ JR = {0x18, 0x20, 0x28, 0x30, 0x38}
 RET = {0xC9, 0xC0, 0xC8, 0xD0, 0xD8}
 CALL = 0xCD
 ENDS = JP | JR | RET | {CALL, ENTER_BLANK, LEAVE_BLANK}
+# The same three-bit operation field selects the accumulator ALU family.
+ALU_REG = range(0x80, 0xC0)
+ALU_IMM = range(0xC6, 0x100, 8)
 SIZES = {
     1: {
         0,
@@ -24,19 +27,10 @@ SIZES = {
         0x2B,
         0x29,
         0x09,
-        0x05,
-        0x3D,
-        0x3C,
-        0x80,
-        0x85,
-        0x8C,
-        0x95,
-        0xA0,
-        0xA8,
-        0xAF,
-        0xB1,
-        0xB8,
     }
+    | set(range(0x04, 0x40, 8))  # INC r8
+    | set(range(0x05, 0x40, 8))  # DEC r8
+    | set(ALU_REG)
     | RET
     | (set(range(0x40, 0x80)) - {0x76}),
     2: {
@@ -48,15 +42,11 @@ SIZES = {
         0x2E,
         0x36,
         0x3E,
-        0xC6,
-        0xD6,
-        0xE6,
-        0xF6,
-        0xFE,
         0xE0,
         0xF0,
         0xCB,
     }
+    | set(ALU_IMM)
     | JR,
     3: {0x01, 0x11, 0x21, 0xEA, 0xFA, CALL} | JP,
 }
@@ -89,14 +79,24 @@ class Instruction:
 def decode(rom, pc):
     if not ENTRY <= pc < len(rom):
         raise Unsupported(f"control flow outside cartridge program: ${pc:04X}")
-    seq = rom[pc : pc + 8]
+    # Assemble the idiom from decoded instructions so absolute and short
+    # addressing, and JP/JR back edges, use exactly the same checks.
+    load = single(rom, pc)
     if (
-        seq[:5] == bytes.fromhex("fa 44 ff fe 90")
-        and len(seq) == 8
-        and seq[5] in (0xDA, 0xD2)
-        and seq[6:] == pc.to_bytes(2, "little")
+        load.op in (0xFA, 0xF0)
+        and load.arg == 0xFF44
+        and rom[load.end : load.end + 2] == b"\xfe\x90"
     ):
-        return Instruction(pc, ENTER_BLANK if seq[5] == 0xDA else LEAVE_BLANK, 0, 8)
+        branch = single(rom, load.end + 2)
+        if branch.arg == pc and branch.op in (0xDA, 0xD2, 0x38, 0x30):
+            op = ENTER_BLANK if branch.op in (0xDA, 0x38) else LEAVE_BLANK
+            return Instruction(pc, op, 0, branch.end - pc)
+    return load
+
+
+def single(rom, pc):
+    if pc >= len(rom):
+        raise Unsupported(f"truncated instruction at ${pc:04X}")
     op = rom[pc]
     size = SIZE.get(op)
     if not size or pc + size > len(rom):
@@ -114,8 +114,13 @@ def decode(rom, pc):
 
 
 def discover(rom):
-    if len(rom) != 32768 or any(rom[0x147:0x14A]) or rom[0x143] == 0xC0:
-        raise Unsupported("expected a 32 KiB DMG ROM-only image without cartridge RAM")
+    if len(rom) != 32768:
+        raise Unsupported(f"expected a 32 KiB image, got {len(rom)} bytes")
+    if rom[0x143] == 0xC0:
+        raise Unsupported("color-only cartridge")
+    for offset, field in ((0x147, "cartridge type"), (0x148, "ROM size"), (0x149, "cartridge RAM")):
+        if rom[offset]:
+            raise Unsupported(f"unsupported {field} code ${rom[offset]:02X} at ${offset:04X}")
     queue, leaders = deque([ENTRY]), {ENTRY}
     instructions, occupied = {}, set()
     while queue:

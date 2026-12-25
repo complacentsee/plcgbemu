@@ -14,3 +14,5 @@ build/
 *.rom
 .env*
 .ruff_cache/
+
+/live/live

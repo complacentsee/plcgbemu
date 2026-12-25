@@ -1,0 +1,10 @@
+{
+  "processor": "1756-L61",
+  "software_revision": "19.01",
+  "minor_revision": 11,
+  "schedule": {
+    "blocks_per_scan": 8,
+    "max_scans": 2048,
+    "init_words": 128
+  }
+}

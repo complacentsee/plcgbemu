@@ -1,9 +1,10 @@
-"""Build one offline Logix v20 project. Never connect to a controller."""
+"""Build an offline Logix project. Never connect to a controller."""
 
 from xml.etree import ElementTree as ET
 
 from .compiler import SCALARS, compile_rom
-from .model import BUDGET, IO, MAX_SCANS, RESET
+from .model import IO, RESET
+from .target import DEFAULT
 
 PUBLIC = ("GbReady", "GbDone", "GbFault", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFaultPC")
 WORK = ("GbInit", "GbRequest", "GbCount", "GbStart", "GbNext")
@@ -26,15 +27,15 @@ def reset_lines():
         yield f"{key} := {RESET.get(key, 0)};"
 
 
-def main():
+def main(schedule=DEFAULT.schedule):
     io = "\n".join(f"        GbMem[{address}] := {byte};" for address, byte in IO.items())
     return f"""IF GbReady = 0 THEN
     IF GbInit < 32768 THEN
-        COP(GbRom[GbInit],GbMem[GbInit],256);
+        COP(GbRom[GbInit],GbMem[GbInit],{schedule.init_words});
     ELSE
-        FLL(0,GbMem[GbInit],256);
+        COP(GbZero[0],GbMem[GbInit],{schedule.init_words});
     END_IF;
-    GbInit := GbInit + 256;
+    GbInit := GbInit + {schedule.init_words};
     IF GbInit = 65536 THEN
 {io}
         GbReady := 1;
@@ -54,7 +55,7 @@ ELSIF GbFault = 0 THEN
     IF GbRequest <> 0 THEN
         GbCount := 0;
         GbScans := GbScans + 1;
-        WHILE (GbCount < {BUDGET}) AND (GbYield = 0) AND (GbFault = 0) DO
+        WHILE (GbCount < {schedule.blocks_per_scan}) AND (GbYield = 0) AND (GbFault = 0) DO
             GbFaultPC := GbPC;
             JSR(ExecuteBlock,0);
             GbCount := GbCount + 1;
@@ -70,7 +71,7 @@ ELSIF GbFault = 0 THEN
                 GbFaultPC := 0;
                 GbDone := GbRequest;
                 GbRequest := 0;
-            ELSIF GbScans >= {MAX_SCANS} THEN
+            ELSIF GbScans >= {schedule.max_scans} THEN
                 GbFault := 5;
             END_IF;
         END_IF;
@@ -108,12 +109,12 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def project(rom):
+def project(rom, target=DEFAULT):
     code = compile_rom(rom)
     root = ET.Element(
         "RSLogix5000Content",
         SchemaRevision="1.0",
-        SoftwareRevision="20.01",
+        SoftwareRevision=target.software_revision,
         TargetName=NAME,
         TargetType="Controller",
         ContainsContext="false",
@@ -125,9 +126,9 @@ def project(rom):
         "Controller",
         Use="Target",
         Name=NAME,
-        ProcessorType="1756-L61",
-        MajorRev="20",
-        MinorRev="11",
+        ProcessorType=target.processor,
+        MajorRev=target.major_revision,
+        MinorRev=str(target.minor_revision),
         TimeSlice="20",
         ShareUnusedTimeSlice="1",
         MatchProjectToController="false",
@@ -150,6 +151,7 @@ def project(rom):
     local = sub(program, "Tags")
     tag(local, "GbRom", length=len(rom), initial=rom)
     tag(local, "GbClock", length=2)
+    tag(local, "GbZero", length=target.schedule.init_words)
     for name in (*SCALARS, *WORK):
         if name not in PUBLIC:
             tag(local, name)
@@ -160,7 +162,7 @@ def project(rom):
         sub(sub(ladder, "Rung", Number=str(i), Type="N"), "Text").text = rung
     for name, lines in [
         ("BeginRun", reset_lines()),
-        ("StepScan", main().splitlines()),
+        ("StepScan", main(target.schedule).splitlines()),
         ("ExecuteBlock", dispatch(code)),
     ]:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")

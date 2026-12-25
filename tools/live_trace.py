@@ -5,6 +5,7 @@ import base64
 import json
 from pathlib import Path
 
+from plcgb.buttons import add_inputs, inputs, masks
 from plcgb.model import Machine
 from plcgb.probe import pulse
 from plcgb.target import DEFAULT, load
@@ -26,10 +27,12 @@ def encoded(data):
 
 
 def trace(rom, keys, full_every, schedule=DEFAULT.schedule):
+    keys = masks(keys)
+    if len(keys) >= (1 << 23) - 1 or full_every < 1:
+        raise ValueError("expected a 23-bit sequence and positive checkpoint interval")
     m = Machine(rom, schedule)
     yield {"ROM": encoded(rom)}
-    for i, key in enumerate("." + keys):
-        buttons = {".": 0, "R": 1, "L": 2}[key]
+    for i, buttons in enumerate(bytes(1) + keys):
         m.frame(buttons)
         spans = FULL if i % full_every == 0 or i == len(keys) else FAST
         yield {
@@ -44,14 +47,18 @@ def trace(rom, keys, full_every, schedule=DEFAULT.schedule):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rom", type=Path)
-    parser.add_argument("--keys", default="R.L.LRR.")
+    add_inputs(parser, default="R.L.LRR.")
     parser.add_argument("--full-every", type=int, default=1)
     parser.add_argument("--profile", type=Path)
     args = parser.parse_args()
     target = load(args.profile)
-    if set(args.keys) - set(".LR") or len(args.keys) >= (1 << 23) - 1 or args.full_every < 1:
-        parser.error("use .LR keys, a 23-bit sequence and positive checkpoint interval")
-    for row in trace(
-        args.rom.read_bytes() if args.rom else pulse(), args.keys, args.full_every, target.schedule
-    ):
-        print(json.dumps(row, separators=(",", ":")))
+    try:
+        for row in trace(
+            args.rom.read_bytes() if args.rom else pulse(),
+            inputs(args),
+            args.full_every,
+            target.schedule,
+        ):
+            print(json.dumps(row, separators=(",", ":")))
+    except (OSError, ValueError, RuntimeError) as exc:
+        parser.error(str(exc))

@@ -6,6 +6,17 @@ PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix 
 
 [Project design](docs/design.md) · [Reproduce the experiments](docs/validation.md) · [Live CIP validation](docs/validation.md#live-cip-validation)
 
+## Try Lampbank
+
+[Lampbank](examples/lampbank/main.asm) is an original four-board puzzle for the same translator. From the checkout root with Python 3.12+ and RGBDS 1.0.5 on PATH, run the following.
+
+```sh
+python3 examples/lampbank/build.py
+python3 -m plcgb play --rom build/lampbank.gb --port 8863
+```
+
+Open [Lampbank](http://127.0.0.1:8863/). Light all nine lamps. The arrows move the cursor. **Z** (A) flips a lamp and its horizontal and vertical neighbors. Press it again after solving to advance. **X** (B) retries the board. **Enter** (Start) returns to the first board. The game runs entirely in guest instructions. The example includes [a solution replay](examples/lampbank/solve.txt) and [validation instructions](docs/validation.md#lampbank).
+
 ## Play on a lab controller
 
 The live viewer reached **about 26 FPS** in a local browser against a physical L61/B running Bricks. It reads PLC graphics and timing over CIP. The browser sends button inputs and displays pixels. The host never executes the guest in live mode.
@@ -59,11 +70,16 @@ Run the offline checker on one or more ROMs. Without paths it tests Pulse.
 
 ```sh
 python3 -m tools.compat build/*.gb
+python3 -m tools.compat --emit build/candidates build/*.gb
 python3 -m tools.compat --buttons "01 01 02 00" --profile profiles/l62-v20.json build/bricks.gb
 python3 -m plcgb build --profile profiles/l62-v20.json --rom build/bricks.gb --out build/l62
 ```
 
 Each JSON line reports the first failure or a sampled run. The checker follows reachable code, translates the instructions, executes startup and the selected button sequence, and decodes each display snapshot. The default sequence exercises each joypad bit. A sampled run covers only those inputs. The checker exits nonzero if any image fails.
+
+With `--emit`, each passing sample gets a separate folder with `PlcGbEmu.L5X`, a full CIP validation trace (`trace.jsonl`) and a manifest containing the target profile, inputs, coverage and SHA-256 checksums. The destination name depends on the contents. Identical builds reuse the folder. The tool refuses to overwrite changed files. Keep these outputs private. They embed cartridge data. Screening and generation are offline and do not certify a project for hardware.
+
+Compatibility checks, traces and PyBoy comparisons share the same input notation. Use `--keys "R.A."` for Right, release, A, release. Letters `R L U D A B S T` correspond to bits 0 through 7, with S for Select and T for Start. Use `--buttons "11 00"` for simultaneous Right+A followed by release. The browser accepts arrow keys, Z, X, left Shift and Enter, or the on-screen controls.
 
 The initial class is 32 KiB ROM-only DMG programs with supported opcodes and I/O, a reachable end-of-VBlank polling loop and a background or 8×8 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The two alternative profiles have offline coverage only.
 

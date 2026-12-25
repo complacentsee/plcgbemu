@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from .buttons import add_inputs, inputs
 from .decode import discover
 from .display import pgm
 from .logix import project
@@ -16,9 +17,7 @@ def main():
     parser.add_argument("command", choices=["inspect", "build", "trace", "play", "live"])
     parser.add_argument("--rom", type=Path, help="32 KiB ROM-only image (default: built-in Pulse)")
     parser.add_argument("--out", type=Path, default=Path("build"))
-    parser.add_argument(
-        "--keys", default="..RRRRLL", help="one per update: L, R, or . for released"
-    )
+    add_inputs(parser, default="..RRRRLL")
     parser.add_argument("--port", type=int, help="loopback port (8861 offline, 8862 live)")
     parser.add_argument("--profile", type=Path, help="controller and scan limits JSON")
     parser.add_argument("--controller", help="dedicated PLC address for live mode")
@@ -57,11 +56,15 @@ def main():
             dest.write_bytes(project(rom, target))
             print(f"Wrote {dest} (includes cartridge data)")
             return
-        if set(args.keys) - set(".LR"):
-            parser.error("--keys accepts only L, R and .")
+        sequence = inputs(args)
         print("update   keys  PC    blocks scans  C000  object0(x,y)")
-        for step, key in enumerate("-" + args.keys):
-            machine.frame({"R": 1, "L": 2}.get(key, 0))
+        for step, buttons in enumerate(bytes(1) + sequence):
+            key = (
+                "-"
+                if not step
+                else (args.keys[step - 1] if args.buttons is None else f"{buttons:02x}")
+            )
+            machine.frame(buttons)
             m = machine.mem
             print(
                 f"{step:6}   {key:4}  {machine.state['GbPC']:04X} {machine.blocks:6}"

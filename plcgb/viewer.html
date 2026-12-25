@@ -30,7 +30,18 @@ button[data-key]{font-size:22px;line-height:20px}
 button:hover{border-color:#90a5a5}
 button:active,button.on,#pause{background:var(--amber);color:#151c1c;border-color:var(--amber)}
 button:disabled{opacity:.55;cursor:default}
-.controls+.controls{margin-top:9px}
+.pad{display:grid;grid-template-columns:126px auto;align-items:center;gap:18px;margin-bottom:16px}
+.directions{display:grid;grid-template:repeat(3,40px)/repeat(3,40px);gap:3px}
+.directions button{padding:0}
+.directions button:first-child{grid-column:2}
+.directions button:nth-child(2){grid-column:1}
+.directions button:nth-child(3){grid-column:3}
+.directions button:last-child{grid-column:2}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:7px;align-items:center}
+.actions button{font-size:16px;border-radius:30px}
+.actions button:nth-child(n+3){font:11px var(--mono);padding:8px 0}
+.actions small{font-size:10px}
+@media(max-width:360px){.pad{gap:10px}}
 p{font-size:13px;color:#a8babc;margin:0;line-height:1.6}
 .failed p{color:#ff9e90}
 footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;letter-spacing:0}
@@ -51,15 +62,24 @@ footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;letter-
 <div hidden><small>LINK TIME</small><b id="link">—</b></div>
 </div>
 <div>
-<div class="controls">
+<div class="pad">
+<div class="directions">
+<button data-key="ArrowUp" aria-label="Up">↑</button>
 <button data-key="ArrowLeft" aria-label="Left">←</button>
 <button data-key="ArrowRight" aria-label="Right">→</button>
+<button data-key="ArrowDown" aria-label="Down">↓</button>
+</div>
+<div class="actions">
+<button data-key="KeyX" aria-label="B">B <small>X</small></button>
+<button data-key="KeyZ" aria-label="A">A <small>Z</small></button>
+<button data-key="ShiftLeft">Select</button><button data-key="Enter">Start</button>
+</div>
 </div>
 <div class="controls">
 <button id="pause">Play</button><button id="step">Step</button><button id="reset">Reset</button>
 </div>
 </div>
-<p id="message" role="status">Move with the arrow keys. Space pauses or resumes. Step advances one update. This preview runs locally without a PLC.</p>
+<p id="message" role="status">Arrow keys move. Z / X press A / B. Shift selects, Enter starts. Space plays or pauses.</p>
 </aside>
 </div>
 <footer><span>160 × 144 &nbsp; / &nbsp; 4 shades</span><span id="transfer">Local model</span></footer>
@@ -71,24 +91,25 @@ const ctx=document.querySelector('canvas').getContext('2d',{alpha:false});
 const image=ctx.createImageData(160,144);
 const palette=[[201,223,160,255],[131,171,120,255],[58,101,86,255],[21,50,49,255]];
 const keys={ArrowRight:1,ArrowLeft:2,ArrowUp:4,ArrowDown:8,KeyZ:16,KeyX:32,ShiftLeft:64,Enter:128};
-let mask=0,count=0,paused=live,first=true,step=false,reset=false,command='',failed=false;
+let mask=0,pending=0,count=0,paused=live,first=true,step=false,reset=false,command='',failed=false;
 let samples=[],lastFrame=0;
 if(live){
  for(const div of document.querySelectorAll('.stats div'))div.hidden=false;
  el('scanTitle').textContent='PLC SCANS';
- el('message').textContent='← → move the paddle. Space plays or pauses. Step advances once. Reset restarts the game on the PLC.';
+ el('message').textContent+=' Reset restarts the game on the PLC.';
  el('transfer').textContent='Waiting for display';
 }
 function press(key,down){
  if(!Object.hasOwn(keys,key))return;
  mask=down?mask|keys[key]:mask&~keys[key];
+ if(down&&!paused)pending|=keys[key];
  document.querySelector('[data-key="'+key+'"]')?.classList.toggle('on',down);
 }
 function pause(v){
  paused=v;
  el('pause').textContent=v?'Play':'Pause';
  el('state').textContent=v?'PAUSED':'RUNNING';
- if(v){samples=[];el('fps').textContent='— FPS'}
+ if(v){pending=0;samples=[];el('fps').textContent='— FPS'}
 }
 el('pause').onclick=()=>pause(!paused);
 el('step').onclick=()=>{pause(true);step=true};
@@ -99,7 +120,7 @@ window.onkeydown=e=>{
  if(Object.hasOwn(keys,e.code)){e.preventDefault();press(e.code,true)}
 };
 window.onkeyup=e=>press(e.code,false);
-window.onblur=()=>Object.keys(keys).forEach(key=>press(key,false));
+window.onblur=()=>{pending=0;Object.keys(keys).forEach(key=>press(key,false))};
 document.onvisibilitychange=()=>{if(document.hidden&&live&&!failed)pause(true)};
 for(const button of document.querySelectorAll('[data-key]')){
  button.onpointerdown=e=>{button.setPointerCapture(e.pointerId);press(button.dataset.key,true)};
@@ -113,7 +134,9 @@ async function loop(){
   if(path==='/reset')el('state').textContent='RESETTING';
   try{
    const headers=command?{'If-Match':command}:{};
-   const res=await fetch(path,{method:'POST',headers,body:new Uint8Array([path==='/step'?mask:0])});
+   const buttons=path==='/step'?(mask|pending):0;
+   if(path!=='/snapshot')pending=0;
+   const res=await fetch(path,{method:'POST',headers,body:new Uint8Array([buttons])});
    if(!res.ok)throw Error(res.statusText);
    const data=new Uint8Array(await res.arrayBuffer());
    if(data.length!==160*144)throw Error('Incomplete frame');

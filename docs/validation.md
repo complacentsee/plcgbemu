@@ -56,7 +56,9 @@ python3.12 -m venv .venv
 .venv/bin/python -m tools.compare --rom build/bricks.gb --frames 800
 ```
 
-Each 150-update input sequence holds Right for 60, Left for 60 and neither for 30. The reference advances five ticks to align with initialization and the model advances three yields, including startup. At each sample, compare all 8 KiB of VRAM, all 8 KiB of WRAM, 160 bytes of OAM, LCDC, BGP and OBP0. PyBoy's completed screen shows the previous update. Compare those 23,040 pixels against the prior model snapshot. The alignment is fixed for these two programs, with no searching for a matching frame. This check does not compare every instruction, CPU register or interrupt.
+By default each 150-update sequence holds Right for 60, Left for 60 and neither for 30. Override it with `--keys` or `--buttons`. The sequence repeats for the requested frame count.
+
+The comparison tool observes the decoded VBlank exit loops during startup with PyBoy hooks. It counts each wait once, allows up to 120 ticks for three yields and checks their continuation addresses against the model. It removes the hooks before testing inputs. The current examples take five reference ticks to reach three yields. The tool compares VRAM, WRAM, OAM, LCDC, scroll offsets and the three palettes. Each completed LCD image shows the previous update. An extra reference tick checks the final 23,040 pixels. This procedure assumes one yield per display update after startup. It does not compare every CPU register or establish cycle accuracy.
 
 | Measurement | Pulse | Bricks |
 | --- | ---: | ---: |
@@ -157,3 +159,22 @@ After adding video output, the revised Bricks project passed the original 300-up
 The timing sample excludes startup and reset. Link time includes the local bridge, command check, write, packet polling and transfer of the reconstructed image to the renderer. The CIP call counter covers application reads and writes in that exchange. It excludes session setup, the initial ROM check on a fresh start and idle heartbeats. PLC time comes from `GbFrameUs`. The FPS readout counts presented browser updates. The earlier command-to-echo benchmark used a different project and excluded display transfer.
 
 The browser test compared all 23,040 pixels after reset and each of three steps (Right, Left and released). Continuous play was measured over roughly 120 updates. These rates describe one lab network and cartridge. Frequent video overflows trigger full reads and can reduce throughput substantially.
+
+## Lampbank
+
+Use RGBDS 1.0.5 and the PyBoy environment above. The build generates the artwork from [original tile and font data](../examples/lampbank/build.py) and assembles the puzzle without pulling another cartridge.
+
+```sh
+python3 examples/lampbank/build.py
+keys=$(cat examples/lampbank/solve.txt)
+python3 -m tools.compat --emit build/replay --keys "$keys" build/lampbank.gb
+python3 -m unittest tests.test_general
+.venv/bin/python -m tools.compare --rom build/lampbank.gb --keys "$keys" --frames 330
+.venv/bin/python -m tools.compare_cb
+```
+
+The 66-input solution visits all 67 blocks, solves each board and returns to the first. The default target uses 1,254 startup blocks in 79 scans and 7–57 blocks per sampled update in 1–4 scans. Five passes matched PyBoy including all rendered pixels. The separate CB diagnostic compares 1,024 result and flag combinations with PyBoy.
+
+On a paced emulated L61 running 20.12.79, the generated project passed the full memory comparison at startup and after every solution input. A separate 136-frame CIP display test including reset matched the model with zero controller faults. The busiest gameplay update used 61 of 96 display entries. No physical Lampbank deployment was made. Both alternate controller profiles passed offline conversion. The v19 conversion reported 173 unmeasured and 7 unresolved entries. Both v20 conversions reported 15 unmeasured and 7 unresolved entries.
+
+The Lampbank integration test skips when `build/lampbank.gb` is absent. The remaining translator and batch tests use generated local fixtures. The RGBDS 1.0.5 image had SHA-256 `27b9d05877918ab0f9269287a3e54ac745ce43f9a68e79dd58eb6359cdbd8c1e`.

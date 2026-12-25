@@ -2,13 +2,19 @@
 
 import argparse
 import json
+from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from plcgb.buttons import add_inputs, inputs, masks
 from plcgb.decode import ENTER_BLANK, LEAVE_BLANK, discover
 from plcgb.display import pixels
+from plcgb.logix import project
 from plcgb.model import Machine
 from plcgb.probe import pulse
 from plcgb.target import DEFAULT, load
+from tools.live_trace import trace
 
 
 def screen(rom, keys, target=DEFAULT):
@@ -34,7 +40,7 @@ def screen(rom, keys, target=DEFAULT):
         if not report["yields"]:
             raise ValueError("no reachable end-of-VBlank wait to publish a frame")
         highest = 0
-        for index, buttons in enumerate([0, *keys]):
+        for index, buttons in enumerate(bytes(1) + masks(keys)):
             report.update(stage="execute", update=index)
             machine.frame(buttons)
             report["stage"] = "display"
@@ -43,24 +49,68 @@ def screen(rom, keys, target=DEFAULT):
                 report["startup_scans"] = machine.scans
             else:
                 highest = max(highest, machine.scans)
-        report.update(stage="sampled", max_update_scans=highest)
+        report.update(
+            stage="sampled",
+            max_update_scans=highest,
+            visited_blocks=len(machine.visited),
+            unvisited=[f"${pc:04X}" for pc in blocks if pc not in machine.visited],
+        )
     except (ValueError, RuntimeError) as error:
         report["reason"] = str(error)
     return report
+
+
+def prepare(rom, buttons, target, directory):
+    """Only publish complete artifacts, one folder per unique result."""
+    buttons = masks(buttons)
+    report = screen(rom, buttons, target)
+    if "reason" in report:
+        return report
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=directory) as tmp:
+        stage = Path(tmp)
+        source = project(rom, target)
+        (stage / "PlcGbEmu.L5X").write_bytes(source)
+        digest = sha256()
+        with (stage / "trace.jsonl").open("wb") as output:
+            for record in trace(rom, buttons, 1, target.schedule):
+                line = (json.dumps(record, separators=(",", ":")) + "\n").encode()
+                output.write(line)
+                digest.update(line)
+        manifest = {
+            "target": asdict(target),
+            "sample": report,
+            "rom_sha256": sha256(rom).hexdigest(),
+            "project_sha256": sha256(source).hexdigest(),
+            "trace_sha256": digest.hexdigest(),
+            "buttons": buttons.hex(" "),
+        }
+        data = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+        (stage / "manifest.json").write_bytes(data)
+        dest = directory / sha256(data).hexdigest()[:20]
+        if dest.exists():
+            # Reuse identical bundles without overwriting a user's edited output.
+            for name in ("manifest.json", "PlcGbEmu.L5X", "trace.jsonl"):
+                if (dest / name).read_bytes() != (stage / name).read_bytes():
+                    raise ValueError(f"existing output differs: {dest / name}")
+        else:
+            stage.rename(dest)
+    return {**report, "output": str(dest)}
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("images", type=Path, nargs="*", help="ROM images (default Pulse)")
     cli.add_argument("--profile", type=Path)
+    add_inputs(cli, default=".R.L.UDABST.")
     cli.add_argument(
-        "--buttons",
-        default="00 01 00 02 00 04 08 10 20 40 80 00",
-        help="hex joypad masks, one byte per update",
+        "--emit",
+        type=Path,
+        help="write a project, manifest and full validation trace per passing sample",
     )
     args = cli.parse_args()
     try:
-        buttons = bytes.fromhex(args.buttons)
+        buttons = inputs(args)
         if not buttons:
             cli.error("provide at least one input byte")
         target = load(args.profile)
@@ -69,9 +119,18 @@ def main():
     failed = False
     for path in args.images or [None]:
         try:
-            report = screen(path.read_bytes() if path else pulse(), buttons, target)
+            rom = path.read_bytes() if path else pulse()
         except OSError as exc:
             report = {"stage": "read", "reason": str(exc)}
+        else:
+            try:
+                report = (
+                    prepare(rom, buttons, target, args.emit)
+                    if args.emit
+                    else screen(rom, buttons, target)
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                report = {"stage": "emit", "reason": str(exc)}
         print(json.dumps({"image": str(path) if path else "Pulse", **report}))
         failed |= "reason" in report
     return int(failed)

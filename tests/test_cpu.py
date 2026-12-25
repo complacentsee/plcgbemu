@@ -18,7 +18,8 @@ class DecodeTests(unittest.TestCase):
         for code in (
             "c3 51 01",
             "c3 00 80",
-            "cb 01",
+            "31 00 c0",  # stack outside HRAM
+            "f5",  # PUSH AF needs the unmodeled N/H flags
             "76",
             "fa 44 ff fe 90 da 51 01",
             "ea 00 40",
@@ -47,6 +48,8 @@ class DecodeTests(unittest.TestCase):
     def test_translation_covers_decoder(self):
         for op in d.SIZE:
             arg = 0xC100 if op in (0xEA, 0xFA) else 0
+            if op == 0x31:
+                arg = 0xFFFE
             if op == 0xCB:
                 arg = 0x37
             with self.subTest(op=op):

@@ -89,6 +89,23 @@ def bus(address, source=None, dest=A):
     return [S(addr, address), Branch(allowed, [store], [S("GbFault", 2)])]
 
 
+PAIRS = ("BC", "DE", "HL")
+
+
+def push(low, high_byte, after):
+    return [
+        Branch(
+            E("<", SP, 0xFF82),
+            [S("GbFault", 4)],
+            [S(SP, E("-", SP, 2)), S(mem(SP), low), S(mem(E("+", SP, 1)), high_byte), *after],
+        )
+    ]
+
+
+def pop(actions):
+    return [Branch(E(">", SP, 0xFFFC), [S("GbFault", 4)], [*actions, S(SP, E("+", SP, 2))])]
+
+
 def transfer(ins):
     op, arg, end = ins.op, ins.arg, ins.end
     if op in (d.ENTER_BLANK, d.LEAVE_BLANK):
@@ -102,30 +119,13 @@ def transfer(ins):
             S("GbYield", leave),
             S(PC, end),
         ]
-    if op == d.CALL:
-        return [
-            Branch(
-                E("<", SP, 0xFF82),
-                [S("GbFault", 4)],
-                [
-                    S(SP, E("-", SP, 2)),
-                    S(mem(SP), end & 255),
-                    S(mem(E("+", SP, 1)), end >> 8),
-                    S(PC, arg),
-                ],
-            )
-        ]
-    if op in d.RET:
-        taken = [
-            Branch(
-                E(">", SP, 0xFFFC),
-                [S("GbFault", 4)],
-                [S(PC, E("+", mem(SP), E("*", mem(E("+", SP, 1)), 256))), S(SP, E("+", SP, 2))],
-            )
-        ]
+    if op in d.CALLS:
+        taken = push(end & 255, end >> 8, [S(PC, arg)])
+    elif op in d.RET:
+        taken = pop([S(PC, E("+", mem(SP), E("*", mem(E("+", SP, 1)), 256)))])
     else:
         taken = [S(PC, arg)]
-    if op in (0xC9, 0xC3, 0x18):
+    if op in (0xC9, 0xC3, 0x18, d.CALL):
         return taken
     cc = (op >> 3) & 3
     test = [E("<>", NZ, 0), E("=", NZ, 0), E("=", CY, 0), E("<>", CY, 0)][cc]
@@ -136,21 +136,37 @@ def lower(ins):
     op, arg = ins.op, ins.arg
     if op in d.ENDS:
         return transfer(ins)
-    if op == 0:
+    if op in (0, 0xF3):  # NOP and DI. Interrupts remain disabled in this profile.
         return []
+    if op == 0x31:
+        if not 0xFF80 <= arg <= 0xFFFE:
+            raise d.Unsupported(f"stack outside high RAM: ${arg:04X}")
+        return [S(SP, arg)]
+    if op in d.PUSH | d.POP:
+        hi, lo = PAIRS[(op >> 4) & 3]
+        if op in d.PUSH:
+            return push("Gb" + lo, "Gb" + hi, [])
+        return pop([S("Gb" + lo, mem(SP)), S("Gb" + hi, mem(E("+", SP, 1)))])
     if op in (0x01, 0x11, 0x21):
-        return set_pair(("BC", "DE", "HL")[op >> 4], arg)
-    if op in (0x0B, 0x13, 0x23, 0x2B):
-        name = {0x0B: "BC", 0x13: "DE"}.get(op, "HL")
+        return set_pair(PAIRS[op >> 4], arg)
+    if op in d.PAIR_STEP:
+        name = PAIRS[op >> 4]
         return set_pair(name, E("-" if op & 8 else "+", pair(name), 1))
-    if op in (0x09, 0x29):
-        return set_pair("HL", E("+", pair("HL"), pair("HL" if op == 0x29 else "BC"))) + [
-            bit(CY, E(">", TMP, 65535))
-        ]
-    if op == 0x22:
-        return bus(pair("HL"), A) + set_pair("HL", E("+", pair("HL"), 1))
-    if op == 0x1A:
-        return bus(pair("DE"))
+    if op in (0x09, 0x19, 0x29, 0x39):
+        rhs = SP if op == 0x39 else pair(PAIRS[op >> 4])
+        return set_pair("HL", E("+", pair("HL"), rhs)) + [bit(CY, E(">", TMP, 65535))]
+    if op in d.PAIR_INDIRECT:
+        addr = pair(PAIRS[min(2, op >> 4)])
+        code = bus(addr, None if op & 8 else A)
+        if op & 0x20:
+            code.extend(set_pair("HL", E("-" if op & 0x10 else "+", addr, 1)))
+        return code
+    if op == 0x2F:
+        return [S(A, E("XOR", A, 255))]
+    if op in (0x37, 0x3F):
+        return [S(CY, 1 if op == 0x37 else E("XOR", CY, 1))]
+    if op in d.ROTATE_A:
+        return shift(op >> 3, A) + [S(NZ, 1)]
     if op in (0xEA, 0xE0, 0xFA, 0xF0):
         return bus(arg, A if op in (0xEA, 0xE0) else None)
     if 0x40 <= op <= 0x7F or (op < 0x40 and op & 7 == 6):
@@ -174,12 +190,48 @@ def lower(ins):
         if rhs is None:
             return bus(pair("HL"), dest=TMP) + alu((op >> 3) & 7, TMP)
         return alu((op >> 3) & 7, rhs)
-    if op == 0xCB3F:
-        return [S(CY, mask(A, 1)), S(A, E("/", mask(A, 254), 2)), S(NZ, A)]
-    if op == 0xCB37:
-        result = E("+", E("*", mask(A, 15), 16), E("/", mask(A, 240), 16))
-        return [S(A, result), S(NZ, A), S(CY, 0)]
+    if op >> 8 == 0xCB:
+        return extended(op & 255)
     raise d.Unsupported(f"unimplemented opcode ${op:02X}")
+
+
+def extended(code):
+    """Decode the four CB groups for B..A and guarded memory at HL."""
+    group, index = code >> 6, (code >> 3) & 7
+    reg = REGS[code & 7]
+    dst = reg or TMP
+    actions = [] if reg else bus(pair("HL"), dest=TMP)
+    if group == 1:  # BIT is read-only, even on [HL] in ROM.
+        return actions + [S(NZ, mask(dst, 1 << index))]
+    if group == 2:
+        actions.append(S(dst, mask(dst, 255 ^ (1 << index))))
+    elif group == 3:
+        actions.append(S(dst, E("OR", dst, 1 << index)))
+    else:
+        actions.extend(shift(index, dst))
+    if reg is None:
+        actions.extend(bus(pair("HL"), TMP))
+    return actions
+
+
+def shift(index, dst):
+    """All divisions are exact, including on controllers with rounding."""
+    if index == 6:  # SWAP
+        result = E("+", E("*", mask(dst, 15), 16), E("/", mask(dst, 240), 16))
+        return [S(dst, result), S(NZ, dst), S(CY, 0)]
+    if index == 7:  # SRL
+        return [S(CY, mask(dst, 1)), S(dst, E("/", mask(dst, 254), 2)), S(NZ, dst)]
+    # Store the result before overwriting the incoming carry. The original
+    # register is still available for computing the outgoing bit.
+    if index in (0, 2, 4):  # RLC, RL, SLA
+        carry = E("/", mask(dst, 128), 128)
+        incoming = {0: carry, 2: CY, 4: 0}[index]
+        result = E("+", mask(E("*", dst, 2)), incoming)
+    else:  # RRC, RR, SRA
+        carry = mask(dst, 1)
+        incoming = {1: E("*", carry, 128), 3: E("*", CY, 128), 5: mask(dst, 128)}[index]
+        result = E("+", E("/", mask(dst, 254), 2), incoming)
+    return [S(NZ, result), S(CY, carry), S(dst, NZ)]
 
 
 def alu(operation, rhs):

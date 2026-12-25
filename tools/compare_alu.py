@@ -59,8 +59,8 @@ def vectors():
     return cartridge(code), expected
 
 
-def run(folder):
-    rom, expected = vectors()
+def run(folder, generate=vectors, family="accumulator"):
+    rom, expected = generate()
     image = folder / "alu.gb"
     image.write_bytes(rom)
     boot = bytearray(256)
@@ -73,14 +73,14 @@ def run(folder):
         ref.set_emulation_speed(0)
         ref.tick(8, False)
         if ref.memory[0xCFFF] != 1:
-            raise AssertionError("reference did not finish the ALU diagnostic")
+            raise AssertionError("reference did not finish the diagnostic")
         got = bytes(ref.memory[0xC000 : 0xC000 + len(expected)])
         if got != expected:
             i = next(i for i, x in enumerate(got) if x != expected[i])
             raise AssertionError(
                 f"case {i // 2}, byte {i % 2}: PyBoy {got[i]}, model {expected[i]}"
             )
-        print(f"Matched {len(expected) // 2} accumulator and flag cases")
+        print(f"Matched {len(expected) // 2} {family} and flag cases")
     finally:
         ref.stop(False)
 

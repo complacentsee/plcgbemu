@@ -31,6 +31,7 @@ class Machine:
             self.mem[address] = byte
         self.state["GbMem"] = self.mem
         self.scans = self.blocks = 0
+        self.visited = set()
 
     def frame(self, keys=0):
         """Run until the guest's next falling VBlank wait. First call initializes."""
@@ -45,6 +46,7 @@ class Machine:
             self.scans = scan
             for _ in range(self.schedule.blocks_per_scan):
                 pc = s["GbPC"]
+                self.visited.add(pc)
                 self.blocks += 1
                 if pc not in self.code:
                     s["GbFault"] = 1

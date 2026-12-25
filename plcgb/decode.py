@@ -12,22 +12,23 @@ JP = {0xC3, 0xC2, 0xCA, 0xD2, 0xDA}
 JR = {0x18, 0x20, 0x28, 0x30, 0x38}
 RET = {0xC9, 0xC0, 0xC8, 0xD0, 0xD8}
 CALL = 0xCD
-ENDS = JP | JR | RET | {CALL, ENTER_BLANK, LEAVE_BLANK}
+CALLS = {CALL, 0xC4, 0xCC, 0xD4, 0xDC}
+ENDS = JP | JR | RET | CALLS | {ENTER_BLANK, LEAVE_BLANK}
+PUSH = {0xC5, 0xD5, 0xE5}
+POP = {0xC1, 0xD1, 0xE1}
+PAIR_INDIRECT = {0x02, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A}
+PAIR_STEP = {0x03, 0x0B, 0x13, 0x1B, 0x23, 0x2B}
+ROTATE_A = {0x07, 0x0F, 0x17, 0x1F}
 # The same three-bit operation field selects the accumulator ALU family.
 ALU_REG = range(0x80, 0xC0)
 ALU_IMM = range(0xC6, 0x100, 8)
 SIZES = {
-    1: {
-        0,
-        0x1A,
-        0x22,
-        0x0B,
-        0x13,
-        0x23,
-        0x2B,
-        0x29,
-        0x09,
-    }
+    1: {0, 0x09, 0x19, 0x29, 0x39, 0x2F, 0x37, 0x3F, 0xF3}
+    | PUSH
+    | POP
+    | PAIR_INDIRECT
+    | PAIR_STEP
+    | ROTATE_A
     | set(range(0x04, 0x40, 8))  # INC r8
     | set(range(0x05, 0x40, 8))  # DEC r8
     | set(ALU_REG)
@@ -48,7 +49,7 @@ SIZES = {
     }
     | set(ALU_IMM)
     | JR,
-    3: {0x01, 0x11, 0x21, 0xEA, 0xFA, CALL} | JP,
+    3: {0x01, 0x11, 0x21, 0x31, 0xEA, 0xFA} | JP | CALLS,
 }
 SIZE = {op: size for size, ops in SIZES.items() for op in ops}
 
@@ -69,7 +70,7 @@ class Instruction:
         return self.pc + self.size
 
     def successors(self):
-        if self.op in JP | JR | {CALL}:
+        if self.op in JP | JR | CALLS:
             yield self.arg
         if self.op not in (0xC3, 0x18, 0xC9):
             # Include CALL continuations, and the not-taken arm of a RET cc.
@@ -105,8 +106,6 @@ def single(rom, pc):
     if op in JR:
         arg = pc + size + int.from_bytes(rom[pc + 1 : pc + size], "little", signed=True)
     if op == 0xCB:
-        if arg not in (0x37, 0x3F):
-            raise Unsupported(f"unsupported CB ${arg:02X} at ${pc:04X}")
         op = 0xCB00 | arg
     if op in (0xF0, 0xE0):
         arg += 0xFF00

@@ -32,6 +32,10 @@ flowchart TD
 
 The [instruction encoding](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md) supplies the operation and operand fields. All eight accumulator operations accept registers, memory at HL and immediate bytes. INC and DEC work on all eight byte operands. Indirect memory operands use the same address guards as loads and stores. The translator never selects rules by a game title, ROM hash or instruction address. The checker reports the first unsupported reachable site or sampled failure. It cannot guarantee that other button sequences will work.
 
+The decoder accepts 220 unprefixed opcodes plus all 256 CB encodings. The latter include rotates, shifts, swap, bit tests, reset and set for all registers and guarded HL operands. Conditional calls share the return-address checks used by ordinary calls. BC, DE and HL can be pushed and popped. Loading SP accepts only high RAM addresses from $FF80 through $FFFE. AF stack operations and DAA remain unsupported because they need additional flag state. DI is inert in this interrupt-free profile. EI, HALT and interrupt-driven games remain unsupported.
+
+The compatibility report distinguishes statically reachable blocks from those entered by the model under a specific input sequence. Full block coverage can still miss branch outcomes, invalid indirect addresses and timing-sensitive behavior.
+
 ### Timing shortcut
 
 The target waits for LCD scanline 144 with `LD A,[LY]`, `CP 144`, then a carry-conditioned jump back to the same load. The compiler accepts absolute or high-memory loads and either JP or JR carry conditions. The comparison must be against 144 and the jump must target the load exactly. It synthesizes the successful comparison at line 144 on entry or line 0 on exit. Leaving VBlank publishes a snapshot. A disabled LCD at either wait faults in this profile.

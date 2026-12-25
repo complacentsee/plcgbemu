@@ -10,12 +10,12 @@ PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix 
 
 The live viewer reached **about 26 FPS** in a local browser against a physical L61/B running Bricks. It reads PLC graphics and timing over CIP. The browser sends button inputs and displays pixels. The host never executes the guest in live mode.
 
-Use a dedicated test controller with the current generated project already running and no other writer. Earlier projects lack the read-only `GbVideo` tag. Set `PLC_ADDR` to the controller address and use the ROM that generated the project. For Pulse, omit `--rom`. Use Python 3.12+ and Go 1.22+.
+Use a dedicated test controller with the current generated project already running and no other writer. For Bricks, build the [playable cartridge](docs/validation.md#playable-bricks) with the paddle fix first. Earlier projects lack the read-only `GbVideo` tag. Set `PLC_ADDR` to the controller address and use the ROM that generated the project. For Pulse, omit `--rom`. Use Python 3.12+ and Go 1.22+.
 
 ```sh
 mkdir -p build
 (cd live && go build -o ../build/live .)
-python3 -m plcgb live --controller "$PLC_ADDR" --slot 0 --rom build/bricks.gb
+python3 -m plcgb live --controller "$PLC_ADDR" --slot 0 --rom build/bricks-play.gb
 ```
 
 Open the [live monitor](http://127.0.0.1:8862/). The viewer checks the entire ROM before allowing input. It initializes a fresh game or attaches to the current frame and starts paused. **Space** plays or pauses, **← →** move the paddle, **Step** advances one update and **Reset** restarts the game on the PLC. Switching away from the tab pauses play. Stop the server with Ctrl+C to release the connection.
@@ -45,11 +45,12 @@ python3 -m plcgb build
 
 The trace prints the program counter, blocks, modeled scans, heartbeat and sprite position. It writes a grayscale snapshot to `build/frame.pgm`. The build writes `build/PlcGbEmu.L5X`. These commands run offline. The separate Go validator connects only to an explicitly selected controller.
 
-To try the external test target, [assemble the bricks stage](docs/validation.md#external-test-cartridge), then run the following.
+For Bricks, [assemble the tutorial cartridge](docs/validation.md#external-test-cartridge) to keep the original reference image. Build the playable variant separately for paddle collisions and automatic serves after a miss.
 
 ```sh
-python3 -m plcgb play --rom build/bricks.gb
-python3 -m plcgb build --rom build/bricks.gb --out build/bricks
+python3 -m tools.build_bricks
+python3 -m plcgb build --rom build/bricks-play.gb --out build/bricks-play
+python3 -m plcgb play --rom build/bricks-play.gb
 ```
 
 ## Screen other programs

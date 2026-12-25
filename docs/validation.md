@@ -28,6 +28,23 @@ python3 -m plcgb trace --rom build/bricks.gb --keys RRL
 
 The checksum-only fix and padding leave the logo area empty. No boot ROM is needed. The tested 32,768-byte image has SHA-256 `bfe7dc4adbbc40a108b4d8e94a023df2cf3840415663f8651f0af0cfc83116bc`. The guest program and tile data are assembled without edits. This is a test image for the entry shim, not a hardware boot cartridge.
 
+## Playable Bricks
+
+The reference cartridge compares the tops of the two sprites before moving the paddle. The six-pixel ball can appear to pass through the three-pixel paddle before the game reacts. The playable variant uses a [guest assembly routine](../examples/bricks/paddle.asm) after the paddle moves. It bounces a descending ball at the paddle face, accepts one-pixel horizontal overlaps and serves again after a miss. The brick map and paddle position survive a miss.
+
+After obtaining the two pinned source files above, use the same RGBDS tools. The builder checks the source hashes and assembles a temporary copy. It leaves the tutorial files and `build/bricks.gb` intact. The changes are confined to this cartridge. The translator and viewer use the same code paths for both ROMs.
+
+```sh
+python3 -m tools.build_bricks
+python3 -m unittest -v tests.test_bricks
+python3 -m plcgb build --rom build/bricks-play.gb --out build/bricks-play
+python3 -m plcgb play --rom build/bricks-play.gb
+```
+
+The cartridge tests require the playable ROM and skip when it is absent. The playable SHA-256 with RGBDS 1.0.5 is `9b8bb5ad0db4b213da5f0df6ef7c1d5d1b5514edb73c7758b53dabf889d8bb52`. For live play, the controller must have the project built from that same image. The original trace instructions below still use the unmodified reference image.
+
+To reproduce a centered catch, initialize the guest, hold Right for 48 updates, then release. At updates 109–111 the ball's screen Y should be 121, 122, 121. The paddle top is at 128. A stationary paddle after 53 Right updates catches the opposite edge. A 54-update hold misses by one pixel and triggers a new serve at update 120. For a last-moment catch, hold Right for 40 updates, release for 69, then press Right for update 110.
+
 ## Independent host comparison
 
 Use Python 3.12 for the optional [PyBoy](https://github.com/Baekalfen/PyBoy) check. The reference test uses the same input bytes as the translator. It starts PyBoy in a temporary directory with a minimal entry shim, an explicit four-shade palette, no audio and no boot firmware.

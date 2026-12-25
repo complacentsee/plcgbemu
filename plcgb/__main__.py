@@ -1,4 +1,4 @@
-"""Offline command line entry point."""
+"""Command line for offline tools and the opt-in CIP viewer."""
 
 import argparse
 from pathlib import Path
@@ -13,17 +13,32 @@ from .target import load
 
 def main():
     parser = argparse.ArgumentParser(description="Translate a ROM-only DMG test program for Logix")
-    parser.add_argument("command", choices=["inspect", "build", "trace", "play"])
+    parser.add_argument("command", choices=["inspect", "build", "trace", "play", "live"])
     parser.add_argument("--rom", type=Path, help="32 KiB ROM-only image (default: built-in Pulse)")
     parser.add_argument("--out", type=Path, default=Path("build"))
     parser.add_argument(
         "--keys", default="..RRRRLL", help="one per update: L, R, or . for released"
     )
-    parser.add_argument("--port", type=int, default=8861, help="loopback preview port")
+    parser.add_argument("--port", type=int, help="loopback port (8861 offline, 8862 live)")
     parser.add_argument("--profile", type=Path, help="controller and scan limits JSON")
+    parser.add_argument("--controller", help="dedicated PLC address for live mode")
+    parser.add_argument("--slot", type=int, default=0)
+    parser.add_argument("--bridge", type=Path, default=Path("build/live"))
     args = parser.parse_args()
+    if args.port is None:
+        args.port = 8862 if args.command == "live" else 8861
     try:
         rom = args.rom.read_bytes() if args.rom else pulse()
+        if args.command == "live":
+            from contextlib import closing
+
+            from .live import Bridge
+            from .viewer import serve
+
+            if not 0 <= args.port <= 65535:
+                parser.error("port must be between 0 and 65535")
+            with closing(Bridge(args.controller, args.slot, rom, args.bridge)) as bridge:
+                return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)
         blocks = discover(rom)
         machine = Machine(rom, target.schedule)

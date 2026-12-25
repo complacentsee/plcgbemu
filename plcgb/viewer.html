@@ -6,86 +6,148 @@
 <link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
-body{margin:0;min-height:100svh;background:#161c20;color:#eef0e8;font:15px system-ui,sans-serif;display:grid;place-items:center}
-main{width:min(94vw,530px);padding:18px 0}
-header,.controls,.info{display:flex;align-items:center;justify-content:space-between;gap:7px}
-h1{margin:0;font-size:25px;letter-spacing:-1px}h1 span{color:#ffa554}
-label,small,.readout{font:12px ui-monospace,monospace;letter-spacing:1px;color:#a9babf}
-label{display:flex;align-items:center;gap:8px}
-label:before{content:'';background:#b1d89b;width:8px;height:8px;border-radius:100%}
-section{margin:15px 0;padding:18px;border:1px solid #415158;background:#232d31;border-radius:14px}
-canvas{display:block;width:100%;image-rendering:pixelated;box-shadow:0 0 0 6px #11181d;background:#c9dfa0}
-.info{margin:16px 0;text-align:left}
-.info div{display:grid;gap:6px;flex:1}
-b{font:600 19px ui-monospace,monospace;color:#f1f6ed}
-button{background:#344146;color:inherit;border:1px solid #536268;padding:12px 4px;border-radius:7px;flex:1;cursor:pointer;font:bold 15px system-ui,sans-serif;touch-action:none;user-select:none}
-button[data-key]{font-size:20px;line-height:20px}
-button:active,button.on{background:#ffa554;color:#131c22}
-p{font-size:13px;color:#a9babf;margin-bottom:0;line-height:1.5}
-@media(max-width:420px){small,label{font-size:10px}section{padding:12px}button{font-size:13px}}
+:root{color-scheme:dark;--amber:#ffb467;--dim:#9aafaf;--line:#354345;--ink:#eff4e9;--mono:ui-monospace,Menlo,monospace}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#11191b;color:var(--ink);font:15px system-ui,sans-serif}
+main{width:min(94vw,854px);padding:20px 0}
+header,.row,.controls,footer{display:flex;align-items:center;justify-content:space-between;gap:9px}
+header{border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:22px}
+h1{margin:0;font-size:25px;letter-spacing:-1px}h1 span{color:var(--amber)}
+small,#source,footer,.row{font:12px var(--mono);letter-spacing:1px;color:var(--dim)}
+#source{display:flex;align-items:center;gap:9px}
+#source:before{content:'';background:#aad98c;width:8px;height:8px;border-radius:100%;box-shadow:0 0 10px #aad98c77}
+.failed #source:before{background:#ff7769;box-shadow:none}
+.layout{display:grid;grid-template-columns: minmax(0,526px) 1fr;gap:28px}
+section{padding:22px;border:1px solid #455454;background:#263234;border-radius:14px 14px 34px 14px;align-self:start}
+canvas{display:block;width:100%;aspect-ratio:10/9;image-rendering:pixelated;box-shadow:0 0 0 7px #101719;background:#c9dfa0}
+aside{display:flex;flex-direction:column;gap:16px;justify-content:space-between;padding:4px 0}
+#state{color:var(--amber)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:20px 12px;border-block:1px solid var(--line);padding:20px 0}
+.stats div{display:grid;gap:6px}
+.stats div[hidden]{display:none}
+b{font:600 21px var(--mono);font-variant-numeric:tabular-nums}
+button{background:#293639;color:inherit;border:1px solid #465859;padding:12px 4px;border-radius:8px;flex:1;cursor:pointer;font:600 14px system-ui,sans-serif;touch-action:none;user-select:none}
+button[data-key]{font-size:22px;line-height:20px}
+button:hover{border-color:#90a5a5}
+button:active,button.on,#pause{background:var(--amber);color:#151c1c;border-color:var(--amber)}
+button:disabled{opacity:.55;cursor:default}
+.controls+.controls{margin-top:9px}
+p{font-size:13px;color:#a8babc;margin:0;line-height:1.6}
+.failed p{color:#ff9e90}
+footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;letter-spacing:0}
+@media(max-width:760px){main{max-width:500px;padding:12px 0}.layout{display:flex;flex-direction:column;gap:12px}section{width:100%;padding:15px}header{margin-bottom:14px;padding-bottom:10px}.stats{grid-template-columns:repeat(3,1fr);gap:12px 4px;padding:12px 0}.stats div{gap:4px}b{font-size:clamp(12px,3.6vw,17px)}small,footer{font-size:10px;letter-spacing:0}aside{gap:12px}footer{margin-top:12px}}
 </style>
 <main>
-<header><h1>PLC<span>GB</span>emu</h1><label>OFFLINE MODEL</label></header>
-<section><canvas width="160" height="144" aria-label="Monochrome display"></canvas></section>
-<div class="info">
-<div><small>UPDATE</small><b id="frame">0</b></div>
+<header><h1>PLC<span>GB</span>emu</h1><div id="source">OFFLINE MODEL</div></header>
+<div class="layout">
+<section><canvas width="160" height="144" aria-label="Monochrome game display"></canvas></section>
+<aside>
+<div class="row"><span id="state" role="status">CONNECTING</span><span id="fps">— FPS</span></div>
+<div class="stats">
+<div><small>UPDATE</small><b id="frame">—</b></div>
 <div><small>BLOCKS</small><b id="blocks">—</b></div>
-<div><small>MODEL SCANS</small><b id="scans">—</b></div>
+<div><small id="scanTitle">MODEL SCANS</small><b id="scans">—</b></div>
+<div hidden><small>PLC TIME</small><b id="plc">—</b></div>
+<div hidden><small>CIP CALLS</small><b id="requests">—</b></div>
+<div hidden><small>LINK TIME</small><b id="link">—</b></div>
 </div>
+<div>
 <div class="controls">
 <button data-key="ArrowLeft" aria-label="Left">←</button>
 <button data-key="ArrowRight" aria-label="Right">→</button>
-<button id="pause">Pause</button><button id="step">Step</button><button id="reset">Reset</button>
 </div>
-<p id="message" role="status">Move with ← and →. Space pauses. Step advances one update. This preview runs locally without a PLC.</p>
+<div class="controls">
+<button id="pause">Play</button><button id="step">Step</button><button id="reset">Reset</button>
+</div>
+</div>
+<p id="message" role="status">Move with the arrow keys. Space pauses or resumes. Step advances one update. This preview runs locally without a PLC.</p>
+</aside>
+</div>
+<footer><span>160 × 144 &nbsp; / &nbsp; 4 shades</span><span id="transfer">Local model</span></footer>
 </main>
 <script>
-const el = id => document.getElementById(id);
-const ctx=document.querySelector('canvas').getContext('2d');
+const el=id=>document.getElementById(id);
+const live=el('source').textContent==='LIVE CIP';
+const ctx=document.querySelector('canvas').getContext('2d',{alpha:false});
 const image=ctx.createImageData(160,144);
-const palette=[[201,223,160],[131,171,120],[58,101,86],[21,50,49]];
-const keys={ArrowRight:1,ArrowLeft:2,ArrowUp:4,ArrowDown:8,z:16,x:32,Shift:64,Enter:128};
-let mask=0,count=0,paused=false,reset=true,step=false;
-const normal=el('message').textContent;
-function press(key,down){
-  if (!Object.hasOwn(keys,key)) return;
-  mask=down?mask|keys[key]:mask&~keys[key];
-  document.querySelector('[data-key="'+key+'"]')?.classList.toggle('on',down);
+const palette=[[201,223,160,255],[131,171,120,255],[58,101,86,255],[21,50,49,255]];
+const keys={ArrowRight:1,ArrowLeft:2,ArrowUp:4,ArrowDown:8,KeyZ:16,KeyX:32,ShiftLeft:64,Enter:128};
+let mask=0,count=0,paused=live,first=true,step=false,reset=false,command='',failed=false;
+let samples=[],lastFrame=0;
+if(live){
+ for(const div of document.querySelectorAll('.stats div'))div.hidden=false;
+ el('scanTitle').textContent='PLC SCANS';
+ el('message').textContent='← → move the paddle. Space plays or pauses. Step advances once. Reset restarts the game on the PLC.';
+ el('transfer').textContent='Waiting for display';
 }
-function pause(v){paused=v;el('pause').textContent=v?'Resume':'Pause'}
+function press(key,down){
+ if(!Object.hasOwn(keys,key))return;
+ mask=down?mask|keys[key]:mask&~keys[key];
+ document.querySelector('[data-key="'+key+'"]')?.classList.toggle('on',down);
+}
+function pause(v){
+ paused=v;
+ el('pause').textContent=v?'Play':'Pause';
+ el('state').textContent=v?'PAUSED':'RUNNING';
+ if(v){samples=[];el('fps').textContent='— FPS'}
+}
 el('pause').onclick=()=>pause(!paused);
 el('step').onclick=()=>{pause(true);step=true};
-el('reset').onclick=()=>{reset=true;step=false;el('message').textContent=normal};
+el('reset').onclick=()=>{reset=true;step=false};
 window.onkeydown=e=>{
+ if(failed)return;
  if(e.code==='Space'){e.preventDefault();if(!e.repeat)pause(!paused)}
- if(Object.hasOwn(keys,e.key)){e.preventDefault();press(e.key,true)}
+ if(Object.hasOwn(keys,e.code)){e.preventDefault();press(e.code,true)}
 };
-window.onkeyup=e=>press(e.key,false);
+window.onkeyup=e=>press(e.code,false);
 window.onblur=()=>Object.keys(keys).forEach(key=>press(key,false));
+document.onvisibilitychange=()=>{if(document.hidden&&live&&!failed)pause(true)};
 for(const button of document.querySelectorAll('[data-key]')){
  button.onpointerdown=e=>{button.setPointerCapture(e.pointerId);press(button.dataset.key,true)};
  button.onlostpointercapture=()=>press(button.dataset.key,false);
 }
 async function loop(){
  const start=performance.now();
- if(reset||step||!paused){
-  const init=reset;reset=false;step=false;
+ if(first||reset||step||!paused||(live&&start-lastFrame>2000)){
+  const path=live&&(first||(paused&&!step&&!reset))?'/snapshot':first||reset?'/reset':'/step';
+  first=reset=step=false;
+  if(path==='/reset')el('state').textContent='RESETTING';
   try{
-   const res=await fetch(init?'/reset':'/step',{method:'POST',body:new Uint8Array([init?0:mask])});
+   const headers=command?{'If-Match':command}:{};
+   const res=await fetch(path,{method:'POST',headers,body:new Uint8Array([path==='/step'?mask:0])});
    if(!res.ok)throw Error(res.statusText);
    const data=new Uint8Array(await res.arrayBuffer());
    if(data.length!==160*144)throw Error('Incomplete frame');
-   for(let i=0;i<data.length;i++){
-    image.data.set(palette[data[i]],4*i);image.data[4*i+3]=255;
-   }
+   for(let i=0;i<data.length;i++)image.data.set(palette[data[i]],4*i);
    ctx.putImageData(image,0,0);
-   count=init?0:count+1;
+   lastFrame=performance.now();
+   const h=name=>res.headers.get(name);
+   if(live){
+    command=h('Command');
+    count=(Number(command)>>>8)-1;
+    el('plc').textContent=(Number(h('FrameUs'))/1000).toFixed(2)+' ms';
+    el('link').textContent=(Number(h('LinkUs'))/1000).toFixed(1)+' ms';
+    el('requests').textContent=h('Requests');
+    el('transfer').textContent=h('Full')==='True'?'Full display':h('Changes')+' display writes';
+   }else count=path==='/reset'?0:count+1;
    el('frame').textContent=count;
-   el('blocks').textContent=res.headers.get('Blocks');
-   el('scans').textContent=res.headers.get('Scans');
-  }catch(error){pause(true);el('message').textContent=error.message+' — reset to retry.'}
+   el('blocks').textContent=h('Blocks');
+   el('scans').textContent=h('Scans');
+   pause(paused);
+   if(!paused){
+    samples.push(performance.now());
+    if(samples.length>25)samples.shift();
+    if(samples.length>=3)el('fps').textContent=((samples.length-1)*1000/(samples.at(-1)-samples[0])).toFixed(1)+' FPS';
+   }
+  }catch(error){
+   pause(true);failed=true;
+   document.body.classList.add('failed');
+   el('state').textContent='STOPPED';
+   el('message').textContent=error.message+' Reload to reconnect.';
+   document.querySelectorAll('button').forEach(button=>button.disabled=true);
+   return;
+  }
  }
- setTimeout(loop,Math.max(1,1000/30-(performance.now()-start)));
+ setTimeout(loop,Math.max(1,1000/(live?60:30)-(performance.now()-start)));
 }
 loop();
 </script>

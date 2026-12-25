@@ -1,0 +1,101 @@
+import base64
+import unittest
+from http.client import HTTPConnection
+from threading import Thread
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from plcgb import display, live, logix, viewer
+from plcgb.probe import pulse
+
+
+class PacketTests(unittest.TestCase):
+    def test_display_memory(self):
+        video = bytes(range(256)) * 32 + bytes([9]) * 160 + bytes([0x93, 1, 2, 3, 4, 5])
+        ram = live.unpack(base64.b64encode(video))
+        self.assertEqual(ram[0x8000:0xA000], video[:8192])
+        self.assertEqual(ram[0xFE00:0xFEA0], bytes([9]) * 160)
+        self.assertEqual(ram[0xFF40:0xFF4A], bytes([0x93, 0, 1, 2, 0, 0, 0, 3, 4, 5]))
+        self.assertEqual(ram[:0x8000], bytes(32768))
+        with self.assertRaises(ValueError):
+            live.unpack(base64.b64encode(video[:-1]))
+
+    def test_video_output(self):
+        project = ET.fromstring(logix.project(pulse()))
+        video = project.find('.//Tag[@Name="GbVideo"]')
+        self.assertEqual(video.get("ExternalAccess"), "Read Only")
+        self.assertEqual(video.get("Dimensions"), "105")
+        scheduler = logix.main()
+        self.assertLess(scheduler.index("GbVideo[0] := 0;"), scheduler.index("JSR(ExecuteBlock"))
+        self.assertLess(
+            scheduler.index("GbVideo[104] := GbRequest;"),
+            scheduler.index("GbVideo[0] := GbRequest;"),
+        )
+        self.assertIn("GbNext = -1", scheduler)
+        code = "\n".join(l.text for l in project.findall('.//Routine[@Name="ExecuteBlock"]//Line'))
+        self.assertIn("(GbAddr * 256) + GbMem[GbAddr]", code)
+        self.assertIn("(65025 * 256) + GbMem[65025]", code)
+        self.assertNotIn("(49152 * 256)", code)
+        self.assertIn("IF GbCursor < 104 THEN", code)
+
+    def test_cache_tracks_display_changes(self):
+        ram = bytearray(65536)
+        ram[0xFF40] = 0x91
+        ram[0xFF47] = 0xE4
+        self.assertEqual(display.pixels(ram)[0], 0)
+        ram[0x8000] = 128
+        self.assertEqual(display.pixels(ram)[0], 1)
+        ram[0xFF47] = 0xFC
+        self.assertEqual(display.pixels(ram)[0], 3)
+        ram[0xFF43] = 1
+        self.assertEqual(display.pixels(ram)[0], 0)
+
+
+class LocalBridge:
+    def __init__(self):
+        self.headers = {"Command": 513}
+        self.inputs = []
+
+    def snapshot(self, key=None):
+        if key is not None:
+            self.inputs.append(key)
+            self.headers["Command"] = 256 if key == -1 else 768 + key
+        return bytes(160 * 144), self.headers
+
+
+class ViewerTests(unittest.TestCase):
+    @patch("plcgb.viewer.Machine", side_effect=AssertionError("live mode ran the model"))
+    def test_authorized_single_step(self, _machine):
+        bridge = LocalBridge()
+        with viewer.server(None, 0, bridge=bridge) as srv:
+            thread = Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            try:
+
+                def request(path, match=None, local=True):
+                    c = HTTPConnection(srv.host, timeout=3)
+                    headers = {"Origin": "http://" + srv.host} if local else {}
+                    if match is not None:
+                        headers["If-Match"] = str(match)
+                    c.request("POST", path, b"\x02", headers)
+                    response = c.getresponse()
+                    data = response.read()
+                    c.close()
+                    if response.status == 200:
+                        self.assertEqual(len(data), 160 * 144)
+                        self.assertEqual(
+                            response.getheader("Command"), str(bridge.headers["Command"])
+                        )
+                    return response.status
+
+                self.assertEqual(request("/snapshot"), 200)
+                self.assertEqual(request("/step", 513, False), 403)
+                self.assertEqual(request("/reset"), 409)
+                self.assertEqual(bridge.inputs, [])
+                self.assertEqual(request("/step", 513), 200)
+                self.assertEqual(request("/step", 513), 409)
+                self.assertEqual(request("/reset", 770), 200)
+                self.assertEqual(bridge.inputs, [2, -1])
+            finally:
+                srv.shutdown()
+                thread.join()

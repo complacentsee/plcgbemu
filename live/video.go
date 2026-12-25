@@ -1,0 +1,275 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+)
+
+// One connected read contains the published command twice, the frame's
+// counters and up to 96 ordered writes to the LCD address space.
+const videoVersion = 47001
+const changes = 96
+const end = 8 + changes
+
+type packet [end + 1]int32
+
+type session struct {
+	c        controller
+	limit    time.Duration
+	last     int32
+	mem      [65536]byte
+	requests int
+}
+
+func (s *session) Read(name string, v any) error {
+	s.requests++
+	return s.c.Read(name, v)
+}
+func (s *session) Write(name string, v any) error {
+	s.requests++
+	return s.c.Write(name, v)
+}
+
+type picture struct {
+	Command, PC, Blocks, Scans, FrameUs, Changes int32
+	Requests                                     int
+	Full                                         bool
+	Video                                        []byte
+}
+
+var areas = [][2]int{{0x8000, 0xa000}, {0xfe00, 0xfea0}, {0xff40, 0xff41}, {0xff42, 0xff44}, {0xff47, 0xff4a}}
+
+func (s *session) refresh() error {
+	for _, span := range areas {
+		for i := span[0]; i < span[1]; i += 110 {
+			data := make([]int32, min(110, span[1]-i))
+			if err := readWords(s, i, data); err != nil {
+				return err
+			}
+			for j, n := range data {
+				if n < 0 || n > 255 {
+					return fmt.Errorf("bad byte at $%04X", i+j)
+				}
+				s.mem[i+j] = byte(n)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *session) apply(words []int32) error {
+	for _, x := range words {
+		addr := int(x >> 8)
+		valid := false
+		for _, span := range areas {
+			if span[0] <= addr && addr < span[1] {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return fmt.Errorf("invalid video address $%04X", addr)
+		}
+		s.mem[addr] = byte(x)
+	}
+	return nil
+}
+
+func (s *session) poll() (packet, error) {
+	var p packet
+	if err := s.Read("GbVideo[0]", p[:]); err != nil {
+		return p, fmt.Errorf("read GbVideo (requires a video-enabled build): %w", err)
+	}
+	if p[1] != videoVersion {
+		return p, errors.New("unsupported video protocol")
+	}
+	if p[2] != 0 {
+		return p, fmt.Errorf("guest fault %d at $%04X", p[2], p[3])
+	}
+	return p, nil
+}
+
+func (s *session) capture(cmd int32, full bool) (picture, error) {
+	var out picture
+	deadline := time.Now().Add(s.limit)
+	for {
+		p, err := s.poll()
+		if err != nil {
+			return out, err
+		}
+		if p[0] == cmd && p[end] == cmd {
+			if p[7] < 0 || p[7] > changes+1 || p[4] < 1 || p[5] < 1 {
+				return out, errors.New("invalid video packet")
+			}
+			full = full || p[7] > changes
+			if full {
+				if err := s.refresh(); err != nil {
+					return out, err
+				}
+				if err := checkIdle(s, cmd); err != nil {
+					return out, err
+				}
+			} else if err := s.apply(p[8 : 8+p[7]]); err != nil {
+				return out, err
+			}
+			s.last = cmd
+			out = picture{Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
+			for _, area := range areas {
+				out.Video = append(out.Video, s.mem[area[0]:area[1]]...)
+			}
+			return out, nil
+		}
+		if (p[0] != 0 && p[0] != s.last && p[0] != cmd) || (p[end] != 0 && p[end] != s.last && p[end] != cmd) {
+			return out, errors.New("another client advanced the display")
+		}
+		if time.Now().After(deadline) {
+			return out, fmt.Errorf("no video echo for %d", cmd)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (s *session) attach(rom []byte) (picture, error) {
+	prev, err := read(s, "GbDone")
+	if err != nil {
+		return picture{}, err
+	}
+	if len(rom) != 32768 || (prev != 0 && prev < 256) {
+		return picture{}, errors.New("invalid cartridge or command")
+	}
+	if err := checkIdle(s, prev); err != nil {
+		return picture{}, err
+	}
+	if _, err := s.poll(); err != nil {
+		return picture{}, err
+	}
+	if err := compare(s, sample{0, rom}); err != nil {
+		return picture{}, fmt.Errorf("image check: %w", err)
+	}
+	if err := checkIdle(s, prev); err != nil {
+		return picture{}, err
+	}
+	s.last = prev
+	if prev == 0 {
+		return s.advance(0)
+	}
+	return s.capture(prev, true)
+}
+
+func (s *session) advance(keys int) (picture, error) {
+	s.requests = 0
+	if keys < -1 || keys > 255 {
+		return picture{}, errors.New("expected a button byte or reset")
+	}
+	if err := s.exclusive(); err != nil {
+		return picture{}, err
+	}
+	if keys == -1 {
+		if err := s.Write("GbCommand", int32(-1)); err != nil {
+			return picture{}, err
+		}
+		deadline := time.Now().Add(s.limit)
+		for {
+			v, err := read(s, "GbCommand")
+			if err != nil {
+				return picture{}, err
+			}
+			if v == 0 {
+				ready, err := read(s, "GbReady")
+				if err != nil {
+					return picture{}, err
+				}
+				if ready == 1 {
+					break
+				}
+			} else if v != -1 {
+				return picture{}, fmt.Errorf("unexpected reset response %d", v)
+			}
+			if time.Now().After(deadline) {
+				return picture{}, errors.New("reset timed out")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := checkIdle(s, 0); err != nil {
+			return picture{}, err
+		}
+		s.last = 0
+		keys = 0
+	}
+	cmd := (s.last &^ 255) + 256 | int32(keys)
+	if cmd < 256 {
+		return picture{}, errors.New("sequence exhausted, start a fresh session")
+	}
+	if err := s.Write("GbCommand", cmd); err != nil {
+		return picture{}, err
+	}
+	return s.capture(cmd, s.last == 0)
+}
+
+func (s *session) exclusive() error {
+	v, err := read(s, "GbCommand")
+	if err != nil {
+		return err
+	}
+	if v != s.last {
+		return errors.New("controller command changed, stopping viewer")
+	}
+	return nil
+}
+
+// Read one ROM, then a button mask per line. Never advance while idle.
+func stream(c controller, in io.Reader, out io.Writer, limit time.Duration) error {
+	s := &session{c: c, limit: limit}
+	src := bufio.NewReader(in)
+	rom := make([]byte, 32768)
+	if _, err := io.ReadFull(src, rom); err != nil {
+		return err
+	}
+	first, err := s.attach(rom)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(out)
+	if err := enc.Encode(first); err != nil {
+		return err
+	}
+	inputs := make(chan int)
+	failure := make(chan error, 1)
+	go func() {
+		for {
+			var keys int
+			if _, err := fmt.Fscanln(src, &keys); err != nil {
+				failure <- err
+				return
+			}
+			inputs <- keys
+		}
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-failure:
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		case keys := <-inputs:
+			f, err := s.advance(keys)
+			if err != nil {
+				return err
+			}
+			if err := enc.Encode(f); err != nil {
+				return err
+			}
+		case <-tick.C:
+			if err := s.exclusive(); err != nil {
+				return err
+			}
+		}
+	}
+}

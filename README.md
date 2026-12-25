@@ -1,10 +1,26 @@
 # PLCGBemu
 
-PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix Structured Text with a ladder entry point. Each compatible cartridge becomes its own controller project. Game state, input and graphics memory live on the PLC. The interactive browser preview runs the same translated operations in Python.
+PLCGBemu translates a bounded subset of monochrome Game Boy programs into Logix Structured Text with a ladder entry point. Each compatible cartridge becomes its own controller project. Game state, input and graphics memory live on the PLC. The browser can display a live controller over CIP or run an offline model.
 
-**Physical result** — a 1756-L61/B on firmware 20.12 ran startup and 300 updates of the soundless [Unbricked tutorial’s bricks stage](https://github.com/gbdev/gb-asm-tutorial/tree/702fe91e997a1a1defd5d1ab0333f4cb300add85/unbricked/bricks) with no mismatches or faults. Median controller time was **5.096 ms per update**. Median command-to-echo time over CIP was **19.979 ms** before graphics reads. See [measurements and limits](docs/validation.md#controller-results).
+**Original validation** — a 1756-L61/B on firmware 20.12 ran startup and 300 updates of the soundless [Unbricked tutorial’s bricks stage](https://github.com/gbdev/gb-asm-tutorial/tree/702fe91e997a1a1defd5d1ab0333f4cb300add85/unbricked/bricks) with no mismatches or faults. Median controller time was **5.096 ms per update**. Median command-to-echo time over CIP was **19.979 ms** before graphics reads. See [measurements and limits](docs/validation.md#controller-results).
 
 [Project design](docs/design.md) · [Reproduce the experiments](docs/validation.md) · [Live CIP validation](docs/validation.md#live-cip-validation)
+
+## Play on a lab controller
+
+The live viewer reached **about 26 FPS** in a local browser against a physical L61/B running Bricks. It reads PLC graphics and timing over CIP. The browser sends button inputs and displays pixels. The host never executes the guest in live mode.
+
+Use a dedicated test controller with the current generated project already running and no other writer. Earlier projects lack the read-only `GbVideo` tag. Set `PLC_ADDR` to the controller address and use the ROM that generated the project. For Pulse, omit `--rom`. Use Python 3.12+ and Go 1.22+.
+
+```sh
+mkdir -p build
+(cd live && go build -o ../build/live .)
+python3 -m plcgb live --controller "$PLC_ADDR" --slot 0 --rom build/bricks.gb
+```
+
+Open the [live monitor](http://127.0.0.1:8862/). The viewer checks the entire ROM before allowing input. It initializes a fresh game or attaches to the current frame and starts paused. **Space** plays or pauses, **← →** move the paddle, **Step** advances one update and **Reset** restarts the game on the PLC. Switching away from the tab pauses play. Stop the server with Ctrl+C to release the connection.
+
+The only writable tag is `GbCommand`. The viewer never downloads projects or changes controller modes. For connection errors check the terminal, resolve the cause and relaunch. See the [video protocol](docs/design.md#live-display) and [hardware results](docs/validation.md#live-display-results).
 
 ## Try the model
 

@@ -67,7 +67,7 @@ The v20 first-scan contact lives in ladder because the initial Structured Text v
 
 ## Live CIP validation
 
-Use a dedicated test controller without connected machinery. Independently verify the destination, project, memory, watchdog and mode before running a trace. The [Go client](../live) has no default address, deployment function or mode controls. Read-only status is the default. The execute flag enables writes to one tag, `GbCommand`. Ensure there is only one writer.
+Use a dedicated test controller without connected machinery. Independently verify the destination, project, memory, watchdog and mode before running a trace. The [Go client](../live) has no default address, deployment function or mode controls. Read-only status is the default. The trace flag `-execute` and the live viewer mode `-stream` enable writes to one tag, `GbCommand`. Ensure there is only one writer.
 
 Use Go 1.22 or later. Generate a trace from the **same** ROM and profile as the running project. Omit `--rom` to test Pulse. Keep traces private because the header includes a copy of the cartridge. Set `PLC_ADDR` to the test controller's address or host:port.
 
@@ -125,3 +125,18 @@ python3 -m tools.roundtrip --acd acd --profile profiles/l62-v20.json
 Both alternative Pulse projects preserved the processor and project revisions, tag shapes, source and ROM through offline conversion. The v19 report had 85 unmeasured and 7 unresolved entries. The L62 v20 report had 15 unmeasured and 7 unresolved. Neither alternate profile has a Studio or hardware run.
 
 The independent PyBoy diagnostic checks 720 accumulator, zero and carry results across 72 encodings, five operand pairs and two carry inputs. The diagnostic uses reference-only instrumentation to save flags. This is an offline instruction test. Hardware coverage is limited to paths taken by the Bricks trace.
+
+## Live display results
+
+After adding video output, the revised Bricks project passed the original 300-update trace on a paced emulated L61. On both the emulator and a physical L61/B running 20.12, all 304 reconstructed display snapshots matched the offline model byte for byte. The sequence comprised startup, two rounds of 60 Right, 60 Left and 30 released updates, a game reset, Right and Left. PC, block and scan counts also matched. No guest or controller faults were observed.
+
+| Physical video test | Result |
+| --- | ---: |
+| Display writes per gameplay update, maximum | 5 |
+| Connected reads and writes per gameplay update, median | 3 |
+| Host exchange time, median / p95 | 31.24 / 41.93 ms |
+| Local Chrome browser, continuous play | about 26 FPS |
+
+The timing sample excludes startup and reset. Link time includes the local bridge, command check, write, packet polling and transfer of the reconstructed image to the renderer. The CIP call counter covers application reads and writes in that exchange. It excludes session setup, the initial ROM check on a fresh start and idle heartbeats. PLC time comes from `GbFrameUs`. The FPS readout counts presented browser updates. The earlier command-to-echo benchmark used a different project and excluded display transfer.
+
+The browser test compared all 23,040 pixels after reset and each of three steps (Right, Left and released). Continuous play was measured over roughly 120 updates. These rates describe one lab network and cartridge. Frequent video overflows trigger full reads and can reduce throughput substantially.

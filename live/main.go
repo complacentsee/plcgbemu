@@ -56,14 +56,8 @@ func compare(c controller, r sample) error {
 	for i := 0; i < len(r.Data); i += 110 {
 		end := min(i+110, len(r.Data))
 		data := make([]int32, end-i)
-		name := fmt.Sprintf("GbMem[%d]", r.Start+i)
-		// gologix returns a scalar for a one-element read, including a short tail.
-		var dst any = data
-		if len(data) == 1 {
-			dst = &data[0]
-		}
-		if err := c.Read(name, dst); err != nil {
-			return fmt.Errorf("read %s: %w", name, err)
+		if err := readWords(c, r.Start+i, data); err != nil {
+			return err
 		}
 		for j, b := range data {
 			if b != int32(r.Data[i+j]) {
@@ -212,9 +206,13 @@ func verify(c controller, in io.Reader, out io.Writer, limit time.Duration) erro
 func run() error {
 	host := flag.String("controller", "", "dedicated test controller address or host:port (required)")
 	slot := flag.Int("slot", 0, "controller slot")
+	video := flag.Bool("stream", false, "drive a local display from stdin, using GbCommand")
 	execute := flag.Bool("execute", false, "write GbCommand for a matching trace on stdin")
 	limit := flag.Duration("timeout", 15*time.Second, "response deadline per command")
 	flag.Parse()
+	if *video && *execute {
+		return errors.New("choose -stream or -execute")
+	}
 	if *host == "" || *slot < 0 || *slot > 255 || *limit <= 0 {
 		return errors.New("specify -controller and a valid slot/timeout")
 	}
@@ -244,6 +242,9 @@ func run() error {
 	if err := check(); err != nil {
 		return err
 	}
+	if *video {
+		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit), check())
+	}
 	if !*execute {
 		for _, name := range []string{"GbReady", "GbDone", "GbCommand", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFault", "GbFaultPC"} {
 			n, err := read(c, name)
@@ -261,4 +262,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func readWords(c controller, addr int, data []int32) error {
+	name := fmt.Sprintf("GbMem[%d]", addr)
+	// gologix returns a scalar for a one-element read, including a short tail.
+	var dst any = data
+	if len(data) == 1 {
+		dst = &data[0]
+	}
+	if err := c.Read(name, dst); err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	return nil
 }

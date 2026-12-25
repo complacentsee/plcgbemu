@@ -7,8 +7,37 @@ from .model import IO, RESET
 from .target import DEFAULT
 
 PUBLIC = ("GbReady", "GbDone", "GbFault", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFaultPC")
-WORK = ("GbInit", "GbRequest", "GbCount", "GbStart", "GbNext")
+WORK = ("GbInit", "GbRequest", "GbCount", "GbStart", "GbNext", "GbCursor")
 NAME = "PlcGbEmu"
+
+
+# One standard connected read. Entries 8..103 hold packed address/byte pairs.
+VIDEO_END = 104
+VIDEO_VERSION = 47001
+
+
+def record_video(pad, address):
+    """Record committed display writes, including those under an indirect bus guard."""
+    if isinstance(address, int):
+        if not (
+            0x8000 <= address < 0xA000
+            or 0xFE00 <= address < 0xFEA0
+            or address in (0xFF40, 0xFF42, 0xFF43, 0xFF47, 0xFF48, 0xFF49)
+        ):
+            return
+        condition = ""
+    else:
+        # Indirect I/O is forbidden, so only VRAM and object RAM can change.
+        condition = (
+            f" AND ((({address} >= 32768) AND ({address} < 40960))"
+            f" OR (({address} >= 65024) AND ({address} < 65184)))"
+        )
+    yield f"{pad}IF (GbCursor <= {VIDEO_END}){condition} THEN"
+    yield f"{pad}    IF GbCursor < {VIDEO_END} THEN"
+    yield f"{pad}        GbVideo[GbCursor] := ({address} * 256) + GbMem[{address}];"
+    yield f"{pad}    END_IF;"
+    yield f"{pad}    GbCursor := GbCursor + 1;"
+    yield f"{pad}END_IF;"
 
 
 def dispatch(code):
@@ -16,13 +45,17 @@ def dispatch(code):
     for pc, actions in code.items():
         yield f"    {pc}:"
         for action in actions:
-            yield from action.st("        ")
+            yield from action.st("        ", record_video)
     yield "ELSE"
     yield "    GbFault := 1;"
     yield "END_CASE;"
 
 
 def reset_lines():
+    yield "GbVideo[0] := 0;"
+    yield f"GbVideo[1] := {VIDEO_VERSION};"
+    yield "GbVideo[2] := 0;"
+    yield f"GbVideo[{VIDEO_END}] := 0;"
     for key in dict.fromkeys((*PUBLIC, *SCALARS, *WORK, "GbCommand")):
         yield f"{key} := {RESET.get(key, 0)};"
 
@@ -42,7 +75,13 @@ def main(schedule=DEFAULT.schedule):
     END_IF;
 ELSIF GbFault = 0 THEN
     GbNext := GbCommand;
+    IF (GbRequest = 0) AND (GbNext = -1) THEN
+        JSR(BeginRun,0);
+    END_IF;
     IF (GbRequest = 0) AND (GbNext >= 256) AND (GbNext <> GbDone) THEN
+        GbVideo[0] := 0;
+        GbVideo[{VIDEO_END}] := 0;
+        GbCursor := 8;
         GbDone := 0;
         GbRequest := GbNext;
         GbKeys := GbRequest AND 255;
@@ -69,11 +108,22 @@ ELSIF GbFault = 0 THEN
                     GbFrameUs := GbFrameUs + 1073741824;
                 END_IF;
                 GbFaultPC := 0;
+                GbVideo[3] := GbPC;
+                GbVideo[4] := GbBlocks;
+                GbVideo[5] := GbScans;
+                GbVideo[6] := GbFrameUs;
+                GbVideo[7] := GbCursor - 8;
                 GbDone := GbRequest;
+                GbVideo[{VIDEO_END}] := GbRequest;
+                GbVideo[0] := GbRequest;
                 GbRequest := 0;
             ELSIF GbScans >= {schedule.max_scans} THEN
                 GbFault := 5;
             END_IF;
+        END_IF;
+        IF GbFault <> 0 THEN
+            GbVideo[3] := GbFaultPC;
+            GbVideo[2] := GbFault;
         END_IF;
     END_IF;
 END_IF;"""
@@ -139,6 +189,7 @@ def project(rom, target=DEFAULT):
     tag(tags, "GbCommand", "Read/Write")
     for name in PUBLIC:
         tag(tags, name, "Read Only")
+    tag(tags, "GbVideo", "Read Only", VIDEO_END + 1)
     tag(tags, "GbMem", "Read Only", 65536)
     program = sub(
         sub(plc, "Programs"),

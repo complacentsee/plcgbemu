@@ -57,8 +57,10 @@ class Store:
         else:
             state["GbMem"][value(self.target.left, state)] = n
 
-    def st(self, pad):
+    def st(self, pad, after_write=None):
         yield f"{pad}{self.target} := {self.source};"
+        if after_write and isinstance(self.target, Expr):
+            yield from after_write(pad, self.target.left)
 
 
 @dataclass
@@ -71,12 +73,12 @@ class Branch:
         for action in self.yes if value(self.cond, state) else self.no:
             action.run(state)
 
-    def st(self, pad):
+    def st(self, pad, after_write=None):
         yield f"{pad}IF {self.cond} THEN"
         for action in self.yes:
-            yield from action.st(pad + "    ")
+            yield from action.st(pad + "    ", after_write)
         if self.no:
             yield pad + "ELSE"
             for action in self.no:
-                yield from action.st(pad + "    ")
+                yield from action.st(pad + "    ", after_write)
         yield pad + "END_IF;"

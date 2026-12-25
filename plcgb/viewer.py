@@ -1,7 +1,8 @@
-"""Single-session, loopback-only viewer for the offline block model."""
+"""Single-session, loopback-only viewer for the model or the live CIP client."""
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 
 from .display import pixels
 from .model import Machine
@@ -10,7 +11,9 @@ from .target import DEFAULT
 PAGE = Path(__file__).with_name("viewer.html")
 
 
-def server(rom, port, schedule=DEFAULT.schedule):
+def server(rom, port, schedule=DEFAULT.schedule, bridge=None):
+    session_lock = Lock()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -22,7 +25,7 @@ def server(rom, port, schedule=DEFAULT.schedule):
             self.send_header("Cache-Control", "no-store")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; "
+                "default-src 'none'; connect-src 'self'; img-src data:; style-src 'unsafe-inline'; "
                 "script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
             )
             for key, value in headers.items():
@@ -35,7 +38,12 @@ def server(rom, port, schedule=DEFAULT.schedule):
                 return self.send_error(403)
             if self.path != "/":
                 return self.send_error(404)
-            self.respond("text/html; charset=utf-8", PAGE.read_bytes())
+            page = PAGE.read_bytes()
+            if bridge:
+                page = page.replace(b"OFFLINE MODEL", b"LIVE CIP").replace(
+                    b"Offline monitor", b"Live monitor"
+                )
+            self.respond("text/html; charset=utf-8", page)
 
         def do_POST(self):
             if (
@@ -43,11 +51,28 @@ def server(rom, port, schedule=DEFAULT.schedule):
                 or self.headers.get("Origin") != "http://" + self.server.host
             ):
                 return self.send_error(403)
-            if self.path not in ("/step", "/reset") or self.headers.get("Content-Length") != "1":
+            allowed = ("/step", "/reset", "/snapshot") if bridge else ("/step", "/reset")
+            if self.path not in allowed or self.headers.get("Content-Length") != "1":
                 return self.send_error(400)
             data = self.rfile.read(1)
             if not data:
                 return self.send_error(400)
+            with session_lock:
+                self.frame(data)
+
+        def frame(self, data):
+            if bridge:
+                key = None
+                if self.path != "/snapshot":
+                    if self.headers.get("If-Match") != str(bridge.headers["Command"]):
+                        return self.send_error(409, "Session changed. Reload this tab.")
+                    key = -1 if self.path == "/reset" else data[0]
+                try:
+                    image, headers = bridge.snapshot(key)
+                except (ValueError, RuntimeError, OSError) as err:
+                    print(f"Live display stopped. {err}", flush=True)
+                    return self.send_error(503, "CIP display stopped. Check the terminal.")
+                return self.respond("application/octet-stream", image, **headers)
             if self.path == "/reset":
                 self.server.machine = Machine(rom, schedule)
             machine = self.server.machine
@@ -60,16 +85,17 @@ def server(rom, port, schedule=DEFAULT.schedule):
                 "application/octet-stream", body, Blocks=machine.blocks, Scans=machine.scans
             )
 
-    machine = Machine(rom, schedule)
-    srv = HTTPServer(("127.0.0.1", port), Handler)
+    machine = None if bridge else Machine(rom, schedule)
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.host = f"127.0.0.1:{srv.server_port}"
     srv.machine = machine
     return srv
 
 
-def serve(rom, port, schedule=DEFAULT.schedule):
-    with server(rom, port, schedule) as srv:
-        print(f"Offline model: http://{srv.host}/   Ctrl+C to stop", flush=True)
+def serve(rom, port, schedule=DEFAULT.schedule, bridge=None):
+    with server(rom, port, schedule, bridge) as srv:
+        source = "Live CIP" if bridge else "Offline model"
+        print(f"{source}: http://{srv.host}/   Ctrl+C to stop", flush=True)
         try:
             srv.serve_forever()
         except KeyboardInterrupt:

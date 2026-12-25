@@ -4,7 +4,7 @@
 
 How many bounded Logix scans does one game update consume, and how much time remains to publish its display? The compatibility checker tests each candidate against the same instruction, memory and frame rules. Rack Zero's frame rate cannot answer this question because cached views skip much of its work.
 
-This design keeps guest registers, control flow, RAM, input processing and graphics memory on the controller. The current preview evaluates the same translated operations in Python. Its display decoder runs on the host. The [CIP validator](../live/main.go) reads real controller memory and compares it with the model. The interactive viewer still uses the model.
+This design keeps guest registers, control flow, RAM, input processing and graphics memory on the controller. The current preview evaluates the same translated operations in Python. Its display decoder runs on the host. The [CIP validator](../live/main.go) reads real controller memory and compares it with the model. The live viewer uses the same display decoder with a snapshot from the controller.
 
 ```mermaid
 flowchart TD
@@ -79,6 +79,27 @@ Only `GbCommand` is externally writable. The remaining exposed tags are read-onl
 | GbFault | 0 healthy, 1 unknown PC, 2 indirect memory violation, 3 unsupported LCD wait, 4 stack bounds, 5 request budget exhausted |
 
 Faults latch until the next Run initialization. A failed block can partially update guest state. Never publish a faulted snapshot.
+
+## Live display
+
+The compiler instruments guest memory stores in the generated ST. A completed write to video RAM, object RAM or one of the six supported LCD registers appends a packed address and value. Indirect writes are recorded inside the memory guard. The display cache follows write order, including repeated writes to one address. No cartridge-specific memory layout or code address is required.
+
+`GbVideo` is a read-only array of 105 DINTs (420 bytes). One standard connected read carries a complete packet.
+
+| Index | Value |
+| --- | --- |
+| 0, 104 | Matching copies of the completed command |
+| 1 | Protocol version 47001 |
+| 2, 3 | Guest fault and fault PC, or zero and next PC on success |
+| 4–6 | Blocks, scans and PLC frame time in microseconds |
+| 7 | Number of writes, with 97 indicating overflow |
+| 8–103 | Up to 96 writes encoded as address × 256 + byte |
+
+The scheduler clears both markers before execution and publishes the first marker last. The client checks for another writer before advancing, polls until both markers match the requested command and discards invalid packets. Only one client may control a PLC. The markers detect stale reads and cannot arbitrate simultaneous writers.
+
+On attachment, startup, reset or overflow, the client reads all 8,358 display bytes from `GbMem` and rechecks the command and fault state. The Go bridge sends this display memory to the Python renderer over local pipes. The browser receives only the 160 × 144 shade indices and telemetry. Matching background bytes, palette, scrolling and LCD settings allow reuse of the previous background. Objects are composited every update.
+
+The viewer accepts one local request at a time. A step or reset must carry the last displayed command in `If-Match`. Loading the page only requests the current snapshot. During a pause, the bridge reads the command once per second without advancing the game. Reset sends `-1` to the idle scheduler, waits for RAM initialization and sends 256. Reset does not clear a latched guest fault.
 
 ## Controller test procedure
 

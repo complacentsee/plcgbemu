@@ -14,6 +14,35 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(list(blocks), [0x100, 0x150, 0x153])
         self.assertEqual(blocks[0x153][-1].arg, 0x153)
 
+    def test_restart_vectors(self):
+        # Each RST calls a different one-byte INC followed by RET. The
+        # program stores B after return, then yields at the polling loop.
+        for n in range(8):
+            vector = n * 8
+            rom = bytearray(
+                cartridge(
+                    bytes([0xC7 + vector])
+                    + bytes.fromhex("78 ea 00 c0 f0 44 fe 90 30 fa 18 f8")
+                )
+            )
+            rom[vector : vector + 2] = bytes.fromhex("04 c9")
+            with self.subTest(vector=vector):
+                m = Machine(rom)
+                m.frame()
+                self.assertIn(vector, m.visited)
+                self.assertEqual(m.mem[0xC000], 1)
+                self.assertEqual(m.mem[0xFFFC:0xFFFE], bytes.fromhex("51 01"))
+                self.assertEqual(m.state["GbSP"], 0xFFFE)
+
+    def test_restart_guards(self):
+        rom = bytearray(cartridge(bytes.fromhex("31 80 ff ff 18 fe")))
+        rom[0x38] = 0xC9
+        with self.assertRaisesRegex(RuntimeError, "fault 4"):
+            Machine(rom).frame()
+        rom[0x38:0x41] = bytes(7) + bytes.fromhex("3e 01")
+        with self.assertRaisesRegex(d.Unsupported, "crosses a restart vector"):
+            d.discover(rom)
+
     def test_reject_bad_code(self):
         for code in (
             "c3 51 01",

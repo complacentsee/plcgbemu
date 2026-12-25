@@ -64,6 +64,22 @@ class BankTests(unittest.TestCase):
                 bank = ((n - 1) % 4) or 1
                 self.assertEqual(m.mem[0xC005:0xC008], bytes((bank, bank * 11, bank * 23)))
 
+    def test_restart_from_switchable_bank(self):
+        # Select bank 3, jump to $4000 and call the fixed $18 vector.
+        # RET must land at logical $4001 in the same bank.
+        image = bytearray(65536)
+        image[:32768] = cartridge(bytes.fromhex("3e 03 ea 00 20 c3 00 40"))
+        image[0x147:0x149] = bytes((1, 1))
+        image[0x18:0x1A] = bytes.fromhex("04 c9")
+        for bank in range(1, 4):
+            start = bank * 0x4000
+            code = bytes([0xDF, 0x0E, bank]) + bytes.fromhex("f0 44 fe 90 30 fa 18 f8")
+            image[start : start + len(code)] = code
+        m = Machine(image)
+        m.frame()
+        self.assertEqual((m.state["GbB"], m.state["GbC"]), (1, 3))
+        self.assertEqual(m.mem[0xFFFC:0xFFFE], bytes.fromhex("01 40"))
+
     def test_header_bank_and_vector_guards(self):
         for pos, val in ((0x147, 0), (0x148, 2), (0x149, 1), (0xC000, 0xD3)):
             rom = bytearray(build())

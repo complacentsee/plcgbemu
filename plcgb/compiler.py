@@ -241,7 +241,7 @@ def transfer(ins, access, timed):
         ]
     if op == d.HALT:
         return halt(ins, timed)
-    if op in d.CALLS:
+    if op in d.CALLS | d.RST:
         after = dma_return(arg, end, access) if ins.dma_call else [S(PC, arg)]
         taken = push(end & 255, end >> 8, after)
     elif op in d.RET:
@@ -249,7 +249,7 @@ def transfer(ins, access, timed):
         taken = pop([S("GbIME", 1), resume] if op == d.RETI else [resume])
     else:
         taken = [S(PC, arg)]
-    if op in (d.RETI, 0xC9, 0xC3, 0x18, d.CALL):
+    if op in d.RST or op in (d.RETI, 0xC9, 0xC3, 0x18, d.CALL):
         return taken
     cc = (op >> 3) & 3
     test = [E("<>", NZ, 0), E("=", NZ, 0), E("=", CY, 0), E("<>", CY, 0)][cc]

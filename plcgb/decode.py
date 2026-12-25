@@ -18,7 +18,8 @@ JR = {0x18, 0x20, 0x28, 0x30, 0x38}
 RET = {RETI, 0xC9, 0xC0, 0xC8, 0xD0, 0xD8}
 CALL = 0xCD
 CALLS = {CALL, 0xC4, 0xCC, 0xD4, 0xDC}
-ENDS = JP | JR | RET | CALLS | {ENTER_BLANK, LEAVE_BLANK, HALT}
+RST = set(range(0xC7, 0x100, 8))
+ENDS = JP | JR | RET | CALLS | RST | {ENTER_BLANK, LEAVE_BLANK, HALT}
 PUSH = {0xC5, 0xD5, 0xE5}
 POP = {0xC1, 0xD1, 0xE1}
 PAIR_INDIRECT = {0x02, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A}
@@ -29,6 +30,7 @@ ALU_REG = range(0x80, 0xC0)
 ALU_IMM = range(0xC6, 0x100, 8)
 SIZES = {
     1: {0, 0x09, 0x19, 0x29, 0x39, 0x27, 0xF1, 0xF5, 0x2F, 0x37, 0x3F, 0xF3, 0xFB, HALT}
+    | RST
     | PUSH
     | POP
     | PAIR_INDIRECT
@@ -81,7 +83,7 @@ class Instruction:
     def successors(self):
         if self.op == HALT:
             yield VBLANK
-        elif self.op in JP | JR | CALLS and not self.dma_call:
+        elif self.op in JP | JR | CALLS | RST and not self.dma_call:
             yield self.arg
         if self.op not in (0xC3, 0x18, 0xC9, RETI):
             # Include CALL continuations, and the not-taken arm of a RET cc.
@@ -89,7 +91,7 @@ class Instruction:
 
 
 def decode(rom, pc):
-    if not (ENTRY <= pc < len(rom) or VBLANK <= pc < VBLANK + 8 or TIMER <= pc < TIMER + 8):
+    if not (ENTRY <= pc < len(rom) or 0 <= pc < VBLANK + 8 or TIMER <= pc < TIMER + 8):
         raise Unsupported(f"control flow outside cartridge program: ${pc:04X}")
     # Assemble the idiom from decoded instructions so absolute and short
     # addressing, and JP/JR back edges, use exactly the same checks.
@@ -114,6 +116,8 @@ def single(rom, pc):
     if not size or pc + size > len(rom):
         raise Unsupported(f"unsupported or truncated opcode ${op:02X} at ${pc:04X}")
     arg = int.from_bytes(rom[pc + 1 : pc + size], "little")
+    if op in RST:
+        arg = op & 0x38
     if op in JR:
         arg = pc + size + int.from_bytes(rom[pc + 1 : pc + size], "little", signed=True)
     if op == 0xCB:
@@ -170,7 +174,9 @@ def discover(rom, *, combine=True):
             timed = True
             queue.append(TIMER)
             leaders.add(TIMER)
-        if pc < ENTRY and ins.end > (TIMER if pc >= TIMER else VBLANK) + 8:
+        if pc < ENTRY and ins.end > (pc & ~7) + 8:
+            if pc < VBLANK:
+                raise Unsupported("instruction crosses a restart vector")
             raise Unsupported("instruction crosses the interrupt vector")
         span = range(pc, pc + ins.size)
         if occupied.intersection(span):

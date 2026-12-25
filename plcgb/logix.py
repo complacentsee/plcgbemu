@@ -2,6 +2,7 @@
 
 from xml.etree import ElementTree as ET
 
+from . import runtime as engine
 from . import timer
 from .compiler import SCALARS, compile_rom
 from .decode import TIMER
@@ -22,7 +23,7 @@ VIDEO_VERSION = 47001
 def record_video(pad, address):
     """Record committed display writes, including those under an indirect bus guard."""
     if address in ("GbSP", Expr("+", "GbSP", 1)):
-        # PUSH and CALL already check that both destinations are in high RAM.
+        # Stack guards restrict both bytes to work RAM or high RAM.
         return
     if isinstance(address, int):
         if not (
@@ -33,11 +34,17 @@ def record_video(pad, address):
             return
         condition = ""
     else:
-        # Indirect I/O is forbidden, so only VRAM and object RAM can change.
-        condition = (
-            f" AND ((({address} >= 32768) AND ({address} < 40960))"
+        # Runtime writes can also target LCD registers.
+        ranges = (
+            f"((({address} >= 32768) AND ({address} < 40960))"
             f" OR (({address} >= 65024) AND ({address} < 65184)))"
         )
+        if address == engine.WRITE:
+            ranges = (
+                f"(({address} = 65344) OR ({address} = 65346) OR ({address} = 65347)"
+                f" OR (({address} >= 65351) AND ({address} <= 65353)) OR {ranges})"
+            )
+        condition = f" AND {ranges}"
     yield f"{pad}IF (GbCursor <= {VIDEO_END}){condition} THEN"
     yield f"{pad}    IF GbCursor < {VIDEO_END} THEN"
     yield f"{pad}        GbVideo[GbCursor] := ({address} * 256) + GbMem[{address}];"
@@ -185,8 +192,25 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def project(rom, target=DEFAULT, *, eager_flags=False):
-    code = compile_rom(rom, eager_flags=eager_flags)
+def runtime_scan(schedule):
+    yield "GbBatch := 0;"
+    yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
+    yield "    GbFaultPC := GbPC;"
+    yield f"    IF (GbBatch AND {engine.BATCH - 1}) = 0 THEN"
+    yield "        GbCount := GbCount + 1;"
+    yield "    END_IF;"
+    yield "    GbBatch := GbBatch + 1;"
+    for action in engine.step():
+        yield from action.st("    ", record_video)
+    yield "END_WHILE;"
+
+
+def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False):
+    if runtime:
+        engine.validate(rom)
+        code = {}
+    else:
+        code = compile_rom(rom, eager_flags=eager_flags)
     root = ET.Element(
         "RSLogix5000Content",
         SchemaRevision="1.0",
@@ -226,6 +250,9 @@ def project(rom, target=DEFAULT, *, eager_flags=False):
         Disabled="false",
     )
     local = sub(program, "Tags")
+    if runtime:
+        for name in engine.TAGS:
+            tag(local, name)
     timed = TIMER in code
     if timed:
         for name in timer.TAGS:
@@ -248,9 +275,9 @@ def project(rom, target=DEFAULT, *, eager_flags=False):
     for i, rung in enumerate(("XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);")):
         sub(sub(ladder, "Rung", Number=str(i), Type="N"), "Text").text = rung
     for name, lines in [
-        ("BeginRun", reset_lines(banked, timed)),
+        ("BeginRun", list(reset_lines(banked, timed)) + (["GbPhase := 0;"] if runtime else [])),
         ("StepScan", main(target.schedule).splitlines()),
-        ("ExecuteBlock", execute_scan(code, banked, target.schedule)),
+        ("ExecuteBlock", runtime_scan(target.schedule) if runtime else execute_scan(code, banked, target.schedule)),
     ]:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")
         for number, line in enumerate(lines):

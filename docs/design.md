@@ -28,6 +28,16 @@ flowchart TD
 3. [Lower](../plcgb/compiler.py) each instruction into arithmetic, memory accesses and branches. Registers live in DINTs. Writes mask back to 8 or 16 bits. The extra bits keep carries and borrows visible without overflowing the PLC. Division used for shifts discards the low bits first.
 4. [Run the operations locally](../plcgb/model.py) or [emit Structured Text](../plcgb/logix.py). A CASE on the guest PC dispatches one bounded block at a time. A guest CALL puts a little-endian return address in high RAM. Guest call depth does not consume Logix subroutine depth.
 
+### Runtime dispatch
+
+The optional [runtime](../plcgb/runtime.py) targets 32 KiB ROM-only cartridges with computed control flow. It emits a single opcode selector and reads operands at the guest PC. It shares arithmetic, flags, shifts and register operations with the static translator. Each CB operation selects an operand, applies one of 32 operations, then writes back unless it was a BIT test. Runtime adds C-indexed LDH reads and writes and JP HL. The instruction count limit on static discovery does not apply. Unseen instructions and illegal targets can still fault during execution. A successful runtime inspection checks the cartridge header only.
+
+A runtime block counts up to eight dispatcher iterations. The default schedule allows 128 iterations per scan and 1,024 scans per command. An iteration handles one instruction, one interrupt entry or one checked high RAM DMA routine. The model checks for faults and yields after each iteration. Compare elapsed times across modes, since their block counts measure different work.
+
+The stack must remain in work RAM or high RAM. Both bytes are checked on every push and pop. The only executable RAM is the verified high RAM DMA routine, optionally preceded by LD A,page. Writes to ROM, absent cartridge RAM and the unusable area above OAM are ignored. The same display packet format, command protocol and sole writable tag apply in both modes.
+
+A HALT or the taken back edge of an exact `LDH A,[high RAM] / AND A / JR Z` loop publishes a frame. The next command supplies VBlank before the continuation or polling retry. The game must enable VBlank and the LCD. There is no interrupt delivery during ordinary instructions. The virtual divider advances by 70,224 clocks per delivered event. LY advances on reads and STAT reports mode zero. Menu durations, sprite timing and pieces chosen using the divider can differ from hardware. Timer enable faults. Serial and sound registers are latches without link or audio emulation. The static translator remains appropriate for the supported LY polling, banked and timer profiles.
+
 ### Dispatch and local optimization
 
 `StepScan` starts the block counter and calls `ExecuteBlock` once per active scan. The latter owns the loop around the PC selector. It records the current guest PC before each dispatch and checks the block budget, yield and fault before starting another. Guest CALL and RET still use the checked high RAM stack.

@@ -26,11 +26,11 @@ def encoded(data):
     return base64.b64encode(data).decode("ascii")
 
 
-def trace(rom, keys, full_every, schedule=DEFAULT.schedule):
+def trace(rom, keys, full_every, schedule=DEFAULT.schedule, *, runtime=False):
     keys = masks(keys)
     if len(keys) >= (1 << 23) - 1 or full_every < 1:
         raise ValueError("expected a 23-bit sequence and positive checkpoint interval")
-    m = Machine(rom, schedule)
+    m = Machine(rom, schedule, runtime=runtime)
     yield {"ROM": encoded(rom)}
     for i, buttons in enumerate(bytes(1) + keys):
         m.frame(buttons)
@@ -50,6 +50,7 @@ if __name__ == "__main__":
     add_inputs(parser, default="R.L.LRR.")
     parser.add_argument("--full-every", type=int, default=1)
     parser.add_argument("--profile", type=Path)
+    parser.add_argument("--runtime", action="store_true")
     args = parser.parse_args()
     target = load(args.profile)
     try:
@@ -58,6 +59,7 @@ if __name__ == "__main__":
             inputs(args),
             args.full_every,
             target.schedule,
+            runtime=args.runtime,
         ):
             print(json.dumps(row, separators=(",", ":")))
     except (OSError, ValueError, RuntimeError) as exc:

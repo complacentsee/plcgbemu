@@ -28,7 +28,12 @@ def main():
     parser.add_argument(
         "--eager-flags", action="store_true", help="build comparison ST with all N/H calculations"
     )
+    parser.add_argument(
+        "--runtime", action="store_true", help="experimental ROM-only instruction dispatcher"
+    )
     args = parser.parse_args()
+    if args.runtime and args.eager_flags:
+        parser.error("runtime always computes all flags")
     if args.eager_flags and args.command != "build":
         parser.error("--eager-flags applies only to build")
     if args.port is None:
@@ -46,9 +51,12 @@ def main():
             with closing(Bridge(args.controller, args.slot, rom, args.bridge)) as bridge:
                 return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)
-        blocks = discover(rom)
-        machine = Machine(rom, target.schedule)
-        print(f"{sum(map(len, blocks.values()))} reachable sites, {len(blocks)} blocks")
+        machine = Machine(rom, target.schedule, runtime=args.runtime)
+        if args.runtime:
+            print("Runtime mode. Instruction coverage is checked during execution.")
+        else:
+            blocks = discover(rom)
+            print(f"{sum(map(len, blocks.values()))} reachable sites, {len(blocks)} blocks")
         if args.command == "inspect":
             return
         if args.command == "play":
@@ -56,11 +64,13 @@ def main():
 
             if not 0 <= args.port <= 65535:
                 parser.error("port must be between 0 and 65535")
-            return serve(rom, args.port, target.schedule)
+            return serve(rom, args.port, target.schedule, runtime=args.runtime)
         args.out.mkdir(parents=True, exist_ok=True)
         if args.command == "build":
             dest = args.out / "PlcGbEmu.L5X"
-            dest.write_bytes(project(rom, target, eager_flags=args.eager_flags))
+            dest.write_bytes(
+                project(rom, target, eager_flags=args.eager_flags, runtime=args.runtime)
+            )
             print(f"Wrote {dest} (includes cartridge data)")
             return
         sequence = inputs(args)

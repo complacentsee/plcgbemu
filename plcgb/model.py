@@ -1,5 +1,6 @@
 """Execute translated blocks off-device, with the same scan and request limits."""
 
+from . import runtime as engine
 from . import timer
 from .compiler import SCALARS, compile_rom
 from .decode import ENTRY
@@ -21,12 +22,19 @@ IO = {0xFF00: 48, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
 
 
 class Machine:
-    def __init__(self, rom, schedule=DEFAULT.schedule, *, eager_flags=False):
+    def __init__(self, rom, schedule=DEFAULT.schedule, *, eager_flags=False, runtime=False):
         self.schedule = schedule
         rom = bytes(rom)
-        self.code = compile_rom(rom, eager_flags=eager_flags)
+        self.runtime = runtime
+        if runtime:
+            engine.validate(rom)
+            self.code = {}
+        else:
+            self.code = compile_rom(rom, eager_flags=eager_flags)
         self.state = dict.fromkeys(SCALARS, 0)
         self.state.update(RESET)
+        if runtime:
+            self.state.update(dict.fromkeys(engine.TAGS, 0))
         self.state.update(dict.fromkeys(timer.TAGS, 0))
         self.mem = bytearray(65536)
         self.mem[:32768] = rom[:32768]
@@ -46,6 +54,8 @@ class Machine:
             raise RuntimeError("fault latched")
         s.update(GbYield=0, GbKeys=keys)
         self.blocks = 0
+        if self.runtime:
+            return self._run_dynamic()
         for scan in range(1, self.schedule.max_scans + 1):
             self.scans = scan
             for _ in range(self.schedule.blocks_per_scan):
@@ -68,3 +78,22 @@ class Machine:
                     return
         s["GbFault"] = 5
         raise RuntimeError("frame scan limit exceeded")
+
+    def _run_dynamic(self):
+        state = self.state
+        actions = engine.step()
+        for scan in range(1, self.schedule.max_scans + 1):
+            self.scans = scan
+            for _ in range(self.schedule.blocks_per_scan):
+                self.blocks += 1
+                for _ in range(engine.BATCH):
+                    pc = state["GbPC"]
+                    self.visited.add(pc)
+                    for action in actions:
+                        action.run(state)
+                    if state["GbFault"]:
+                        raise RuntimeError(f"fault {state['GbFault']} at ${pc:04X}")
+                    if state["GbYield"]:
+                        return
+        state["GbFault"] = 5
+        raise RuntimeError("runtime scan limit exceeded")

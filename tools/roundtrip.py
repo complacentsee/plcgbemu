@@ -57,12 +57,12 @@ def validate(source, exported, rom, report):
     print("Mint accounting:", report["gaps_by_class"])
 
 
-def run(acd, rom, target=DEFAULT, *, eager_flags=False):
+def run(acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False):
     with TemporaryDirectory() as folder:
         path = Path(folder)
         src, dst = path / "Source.L5X", path / "Export.L5X"
         image, report = path / "Test.ACD", path / "counts.json"
-        src.write_bytes(project(rom, target, eager_flags=eager_flags))
+        src.write_bytes(project(rom, target, eager_flags=eager_flags, runtime=runtime))
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
         subprocess.run([acd, "convert", image, dst], check=True)
         counts = json.loads(report.read_text())
@@ -91,10 +91,13 @@ if __name__ == "__main__":
         action="store_true",
         help="also compile all N/H writes and compare acd_go counters",
     )
+    cli.add_argument("--runtime", action="store_true")
     args = cli.parse_args()
+    if args.runtime and args.compare_flags:
+        cli.error("runtime always computes all flags")
     target = load(args.profile)
     rom = args.rom.read_bytes() if args.rom else pulse()
-    result = {"default": run(args.acd, rom, target)}
+    result = {"runtime" if args.runtime else "default": run(args.acd, rom, target, runtime=args.runtime)}
     if args.compare_flags:
         result["eager"] = run(args.acd, rom, target, eager_flags=True)
     print(json.dumps(result, sort_keys=True))

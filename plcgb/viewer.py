@@ -11,7 +11,7 @@ from .target import DEFAULT
 PAGE = Path(__file__).with_name("viewer.html")
 
 
-def server(rom, port, schedule=DEFAULT.schedule, bridge=None):
+def server(rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False):
     session_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -74,7 +74,7 @@ def server(rom, port, schedule=DEFAULT.schedule, bridge=None):
                     return self.send_error(503, "CIP display stopped. Check the terminal.")
                 return self.respond("application/octet-stream", image, **headers)
             if self.path == "/reset":
-                self.server.machine = Machine(rom, schedule)
+                self.server.machine = Machine(rom, schedule, runtime=runtime)
             machine = self.server.machine
             try:
                 machine.frame(data[0])
@@ -85,15 +85,15 @@ def server(rom, port, schedule=DEFAULT.schedule, bridge=None):
                 "application/octet-stream", body, Blocks=machine.blocks, Scans=machine.scans
             )
 
-    machine = None if bridge else Machine(rom, schedule)
+    machine = None if bridge else Machine(rom, schedule, runtime=runtime)
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.host = f"127.0.0.1:{srv.server_port}"
     srv.machine = machine
     return srv
 
 
-def serve(rom, port, schedule=DEFAULT.schedule, bridge=None):
-    with server(rom, port, schedule, bridge) as srv:
+def serve(rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False):
+    with server(rom, port, schedule, bridge, runtime=runtime) as srv:
         source = "Live CIP" if bridge else "Offline model"
         print(f"{source}: http://{srv.host}/   Ctrl+C to stop", flush=True)
         try:

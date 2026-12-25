@@ -256,7 +256,7 @@ def transfer(ins, access, timed):
     return [Branch(test, taken, [S(PC, end)])]
 
 
-def lower(ins, access=bus, timed=False):
+def lower(ins, access=bus, timed=False, *, push_pair=push, pop_pair=pop):
     op, arg = ins.op, ins.arg
     if op in d.ENDS:
         return transfer(ins, access, timed)
@@ -270,9 +270,9 @@ def lower(ins, access=bus, timed=False):
         return [S(SP, arg)]
     if op == 0xF5:
         flags = E("+", E("+", TMP, NH), E("*", CY, 16))
-        return [Branch(E("=", NZ, 0), [S(TMP, 128)], [S(TMP, 0)]), *push(flags, A, [])]
+        return [Branch(E("=", NZ, 0), [S(TMP, 128)], [S(TMP, 0)]), *push_pair(flags, A, [])]
     if op == 0xF1:
-        return pop(
+        return pop_pair(
             [
                 S(A, mem(E("+", SP, 1))),
                 S(NH, mask(mem(SP), 96)),
@@ -285,8 +285,8 @@ def lower(ins, access=bus, timed=False):
     if op in d.PUSH | d.POP:
         hi, lo = PAIRS[(op >> 4) & 3]
         if op in d.PUSH:
-            return push("Gb" + lo, "Gb" + hi, [])
-        return pop([S("Gb" + lo, mem(SP)), S("Gb" + hi, mem(E("+", SP, 1)))])
+            return push_pair("Gb" + lo, "Gb" + hi, [])
+        return pop_pair([S("Gb" + lo, mem(SP)), S("Gb" + hi, mem(E("+", SP, 1)))])
     if op in (0x01, 0x11, 0x21):
         return set_pair(PAIRS[op >> 4], arg)
     if op in d.PAIR_STEP:

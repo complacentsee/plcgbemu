@@ -17,32 +17,35 @@ from plcgb.target import DEFAULT, load
 from tools.live_trace import trace
 
 
-def screen(rom, keys, target=DEFAULT):
+def screen(rom, keys, target=DEFAULT, *, runtime=False):
     report = {"stage": "decode"}
     try:
-        blocks = discover(rom)
-        instructions = [i for block in blocks.values() for i in block]
-        report.update(
-            rom_banks=len(rom) // BANK,
-            timer=TIMER in blocks,
-            sites=len(instructions),
-            blocks=len(blocks),
-            enter_waits=sum(i.op == ENTER_BLANK for i in instructions),
-            yields=sum(i.op in (LEAVE_BLANK, HALT) for i in instructions),
-            halts=sum(i.op == HALT for i in instructions),
-            hram_dma_calls=sum(i.dma_call for i in instructions),
-            direct_io=sorted(
-                {
-                    f"${i.arg:04X}"
-                    for i in instructions
-                    if i.op in (0xEA, 0xFA, 0xE0, 0xF0)
-                    and (0xFF00 <= i.arg < 0xFF80 or i.arg == 0xFFFF)
-                }
-            ),
-            stage="translate",
-        )
-        machine = Machine(rom, target.schedule)
-        if not report["yields"]:
+        if runtime:
+            report.update(runtime=True, rom_banks=len(rom) // BANK)
+        else:
+            blocks = discover(rom)
+            instructions = [i for block in blocks.values() for i in block]
+            report.update(
+                rom_banks=len(rom) // BANK,
+                timer=TIMER in blocks,
+                sites=len(instructions),
+                blocks=len(blocks),
+                enter_waits=sum(i.op == ENTER_BLANK for i in instructions),
+                yields=sum(i.op in (LEAVE_BLANK, HALT) for i in instructions),
+                halts=sum(i.op == HALT for i in instructions),
+                hram_dma_calls=sum(i.dma_call for i in instructions),
+                direct_io=sorted(
+                    {
+                        f"${i.arg:04X}"
+                        for i in instructions
+                        if i.op in (0xEA, 0xFA, 0xE0, 0xF0)
+                        and (0xFF00 <= i.arg < 0xFF80 or i.arg == 0xFFFF)
+                    }
+                ),
+                stage="translate",
+            )
+        machine = Machine(rom, target.schedule, runtime=runtime)
+        if not runtime and not report["yields"]:
             raise ValueError("no reachable end-of-VBlank wait or HALT to publish a frame")
         highest = 0
         for index, buttons in enumerate(bytes(1) + masks(keys)):
@@ -54,31 +57,33 @@ def screen(rom, keys, target=DEFAULT):
                 report["startup_scans"] = machine.scans
             else:
                 highest = max(highest, machine.scans)
-        report.update(
-            stage="sampled",
-            max_update_scans=highest,
-            visited_blocks=len(machine.visited),
-            unvisited=[f"${pc:04X}" for pc in blocks if pc not in machine.visited],
-        )
+        report.update(stage="sampled", max_update_scans=highest)
+        if runtime:
+            report["visited_addresses"] = len(machine.visited)
+        else:
+            report.update(
+                visited_blocks=len(machine.visited),
+                unvisited=[f"${pc:04X}" for pc in blocks if pc not in machine.visited],
+            )
     except (ValueError, RuntimeError) as error:
         report["reason"] = str(error)
     return report
 
 
-def prepare(rom, buttons, target, directory):
+def prepare(rom, buttons, target, directory, *, runtime=False):
     """Only publish complete artifacts, one folder per unique result."""
     buttons = masks(buttons)
-    report = screen(rom, buttons, target)
+    report = screen(rom, buttons, target, runtime=runtime)
     if "reason" in report:
         return report
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=directory) as tmp:
         stage = Path(tmp)
-        source = project(rom, target)
+        source = project(rom, target, runtime=runtime)
         (stage / "PlcGbEmu.L5X").write_bytes(source)
         digest = sha256()
         with (stage / "trace.jsonl").open("wb") as output:
-            for record in trace(rom, buttons, 1, target.schedule):
+            for record in trace(rom, buttons, 1, target.schedule, runtime=runtime):
                 line = (json.dumps(record, separators=(",", ":")) + "\n").encode()
                 output.write(line)
                 digest.update(line)
@@ -113,6 +118,7 @@ def main():
         type=Path,
         help="write a project, manifest and full validation trace per passing sample",
     )
+    cli.add_argument("--runtime", action="store_true")
     args = cli.parse_args()
     try:
         buttons = inputs(args)
@@ -130,9 +136,9 @@ def main():
         else:
             try:
                 report = (
-                    prepare(rom, buttons, target, args.emit)
+                    prepare(rom, buttons, target, args.emit, runtime=args.runtime)
                     if args.emit
-                    else screen(rom, buttons, target)
+                    else screen(rom, buttons, target, runtime=args.runtime)
                 )
             except (OSError, ValueError, RuntimeError) as exc:
                 report = {"stage": "emit", "reason": str(exc)}

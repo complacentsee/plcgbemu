@@ -23,6 +23,18 @@ python3 -m plcgb play --rom build/frost.gb --port 8866
 
 Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/frost/main.asm) runs the movement, collision checks, scoring and graphics updates. The [validation guide](docs/validation.md#frost-relay) includes a complete campaign replay.
 
+## Try runtime dispatch
+
+For a 32 KiB monochrome ROM-only cartridge with computed jumps, try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
+
+```sh
+python3 -m examples.orbit
+python3 -m tools.compat --runtime --keys RULD build/orbit.gb
+python3 -m plcgb play --runtime --rom build/orbit.gb --port 8869
+```
+
+The [execution limits](docs/design.md#runtime-dispatch) describe the supported waits, approximate divider and silent single-player I/O. `build`, `trace`, `tools.live_trace` and `tools.roundtrip` accept the same option. Generated project files and validation traces contain the cartridge. Keep them private when using your own backup.
+
 ## Try Orbit
 
 [Orbit](examples/orbit.py) is a small interactive demo of VBlank interrupts, mirrored RAM and sprite DMA. It needs only Python 3.12 or later.

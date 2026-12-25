@@ -30,6 +30,10 @@ button[data-key]{font-size:22px;line-height:20px}
 button:hover{border-color:#90a5a5}
 button:active,button.on,#pause{background:var(--amber);color:#151c1c;border-color:var(--amber)}
 button:disabled{opacity:.55;cursor:default}
+.pace{display:flex;align-items:center;gap:5px}
+.pace small{white-space:nowrap;margin-right:auto}
+.pace button{flex:0 1 33px;padding:6px 0;font:13px var(--mono);border-radius:5px}
+.pace button[aria-pressed=true]{background:#aad98c;color:#11191b}
 .pad{display:grid;grid-template-columns:126px auto;align-items:center;gap:18px;margin-bottom:16px}
 .directions{display:grid;grid-template:repeat(3,40px)/repeat(3,40px);gap:3px}
 .directions button{padding:0}
@@ -61,6 +65,12 @@ footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;letter-
 <div hidden><small>CIP CALLS</small><b id="requests">—</b></div>
 <div hidden><small>LINK TIME</small><b id="link">—</b></div>
 </div>
+<div class="pace" role="group" aria-label="Target updates per second">
+<small>TARGET FPS</small>
+<button data-rate="4">4</button><button data-rate="10">10</button>
+<button data-rate="20">20</button><button data-rate="24">24</button>
+<button data-rate="30" aria-pressed="true">30</button><button data-rate="60">60</button>
+</div>
 <div>
 <div class="pad">
 <div class="directions">
@@ -89,10 +99,27 @@ const el=id=>document.getElementById(id);
 const live=el('source').textContent==='LIVE CIP';
 const ctx=document.querySelector('canvas').getContext('2d',{alpha:false});
 const image=ctx.createImageData(160,144);
-const palette=[[201,223,160,255],[131,171,120,255],[58,101,86,255],[21,50,49,255]];
+const words=new Uint32Array(image.data.buffer);
+const palette=new Uint32Array(new Uint8Array([
+ 201,223,160,255,131,171,120,255,58,101,86,255,21,50,49,255
+]).buffer);
 const keys={ArrowRight:1,ArrowLeft:2,ArrowUp:4,ArrowDown:8,KeyZ:16,KeyX:32,ShiftLeft:64,Enter:128};
 let mask=0,pending=0,count=0,paused=live,first=true,step=false,reset=false,command='',failed=false;
-let samples=[],lastFrame=0;
+let samples=[],lastFrame=0,period=1000/30,deadline=0;
+const rates=document.querySelectorAll('[data-rate]');
+function setRate(rate){
+ if(![...rates].some(b=>b.dataset.rate===rate))return;
+ period=1000/Number(rate);
+ deadline=0;
+ samples=[];
+ el('fps').textContent='— FPS';
+ for(const b of rates)b.setAttribute('aria-pressed',String(b.dataset.rate===rate));
+}
+for(const b of rates)b.onclick=()=>{
+ setRate(b.dataset.rate);
+ try{localStorage.setItem('targetFps',b.dataset.rate)}catch{}
+};
+try{setRate(localStorage.getItem('targetFps')||'30')}catch{setRate('30')}
 if(live){
  for(const div of document.querySelectorAll('.stats div'))div.hidden=false;
  el('scanTitle').textContent='PLC SCANS';
@@ -109,7 +136,7 @@ function pause(v){
  paused=v;
  el('pause').textContent=v?'Play':'Pause';
  el('state').textContent=v?'PAUSED':'RUNNING';
- if(v){pending=0;samples=[];el('fps').textContent='— FPS'}
+ if(v){deadline=0;pending=0;samples=[];el('fps').textContent='— FPS'}
 }
 el('pause').onclick=()=>pause(!paused);
 el('step').onclick=()=>{pause(true);step=true};
@@ -130,6 +157,11 @@ async function loop(){
  const start=performance.now();
  if(first||reset||step||!paused||(live&&start-lastFrame>2000)){
   const path=live&&(first||(paused&&!step&&!reset))?'/snapshot':first||reset?'/reset':'/step';
+  // One request at a time. A fast response waits for its presentation
+  // deadline. A slow response never creates a backlog of guest commands.
+  if(path==='/step'&&!paused){
+   if(!deadline)deadline=start+period;
+  }else deadline=0;
   first=reset=step=false;
   if(path==='/reset')el('state').textContent='RESETTING';
   try{
@@ -140,9 +172,13 @@ async function loop(){
    if(!res.ok)throw Error(res.statusText);
    const data=new Uint8Array(await res.arrayBuffer());
    if(data.length!==160*144)throw Error('Incomplete frame');
-   for(let i=0;i<data.length;i++)image.data.set(palette[data[i]],4*i);
+   for(let i=0;i<data.length;i++)words[i]=palette[data[i]];
+   const delay=deadline-performance.now();
+   if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
    ctx.putImageData(image,0,0);
    lastFrame=performance.now();
+   // Correct small timer errors but discard missed deadlines after a stall.
+   if(deadline)deadline=Math.max(deadline+period,lastFrame+period*0.9);
    const h=name=>res.headers.get(name);
    if(live){
     command=h('Command');
@@ -156,7 +192,8 @@ async function loop(){
    el('blocks').textContent=h('Blocks');
    el('scans').textContent=h('Scans');
    pause(paused);
-   if(!paused){
+   if(path!=='/step')samples=[];
+   if(!paused&&path==='/step'){
     samples.push(performance.now());
     if(samples.length>25)samples.shift();
     if(samples.length>=3)el('fps').textContent=((samples.length-1)*1000/(samples.at(-1)-samples[0])).toFixed(1)+' FPS';
@@ -170,7 +207,8 @@ async function loop(){
    return;
   }
  }
- setTimeout(loop,Math.max(1,1000/(live?60:30)-(performance.now()-start)));
+ if(paused&&!step&&!reset)setTimeout(loop,16);
+ else void loop();
 }
 loop();
 </script>

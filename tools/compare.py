@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from pyboy import PyBoy
 
 from plcgb.buttons import NAMES, add_inputs, inputs
-from plcgb.decode import HALT, LEAVE_BLANK, VBLANK, discover
+from plcgb.decode import BANK, HALT, LEAVE_BLANK, VBLANK, discover
 from plcgb.display import pixels
 from plcgb.model import Machine
 from plcgb.probe import pulse
@@ -62,9 +62,13 @@ def synchronize(ref, machine, rom):
             waiting = waits[pc]
             visits.append(waiting)
 
-    addresses = waits.keys() | set(waits.values())
-    for pc in addresses:
-        ref.hook_register(pc // 0x4000, pc, observe, pc)
+    addresses = {
+        (bank, pc)
+        for pc in waits.keys() | set(waits.values())
+        for bank in ((0,) if pc < BANK else range(1, len(rom) // BANK))
+    }
+    for bank, pc in addresses:
+        ref.hook_register(bank, pc, observe, pc)
     # Let LCD startup settle. Hook only during alignment so the comparison
     # itself runs uninstrumented. No searching for matching screen contents.
     for tick in range(1, 121):
@@ -73,8 +77,8 @@ def synchronize(ref, machine, rom):
             break
     else:
         raise ValueError("reference did not reach three frame boundaries within 120 ticks")
-    for pc in addresses:
-        ref.hook_deregister(pc // 0x4000, pc)
+    for bank, pc in addresses:
+        ref.hook_deregister(bank, pc)
     previous = None
     for n, pc in enumerate(visits):
         if n:
@@ -97,6 +101,18 @@ def check_screen(ref, previous, update):
     if image != shades:
         j = next(j for j, x in enumerate(image) if x != shades[j])
         raise AssertionError(f"update {update}: pixel mismatch at ({j % 160},{j // 160})")
+
+
+def check_halt(registers, s, update):
+    expected = {key: s["Gb" + key] for key in ("A", "B", "C", "D", "E", "PC", "SP")}
+    expected["HL"] = s["GbH"] * 256 + s["GbL"]
+    for key, value in expected.items():
+        if value != getattr(registers, key):
+            raise AssertionError(f"update {update}: HALT register {key} mismatch")
+    # The optimizer may omit unobserved N/H writes. Full F is verified
+    # separately by the AF, ALU and CB diagnostics.
+    if registers.F & 0x90 != (s["GbNZ"] == 0) * 128 + s["GbCarry"] * 16:
+        raise AssertionError(f"update {update}: HALT Z/C mismatch")
 
 
 def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
@@ -142,10 +158,7 @@ def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
                 machine.frame(keys)
                 counts.append(machine.blocks)
             if machine.state["GbHalted"]:
-                if machine.state["GbPC"] != ref.register_file.PC:
-                    raise AssertionError(f"update {i}: reference HALT mismatch")
-                if machine.state["GbSP"] != ref.register_file.SP:
-                    raise AssertionError(f"update {i}: interrupt stack mismatch")
+                check_halt(ref.register_file, machine.state, i)
             for a, b in [
                 (0x8000, 0xA000),
                 (0xC000, 0xE000),

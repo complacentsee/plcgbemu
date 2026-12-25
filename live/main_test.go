@@ -90,3 +90,34 @@ func TestVerify(t *testing.T) {
 		})
 	}
 }
+
+type bankPLC struct {
+	*fake
+	banks [65536]int32
+}
+
+func (c *bankPLC) Read(name string, dst any) error {
+	var addr int
+	if _, err := fmt.Sscanf(name, "GbRom[%d]", &addr); err == nil {
+		copy(dst.([]int32), c.banks[addr:])
+		return nil
+	}
+	return c.fake.Read(name, dst)
+}
+
+func TestFullBankCheck(t *testing.T) {
+	c := &bankPLC{fake: fresh()}
+	image := make([]byte, 65536)
+	image[0x147], image[0x148] = 1, 1
+	c.banks[0x147], c.banks[0x148] = 1, 1
+	if validImage(image[:32768]) {
+		t.Fatal("accepted truncated MBC1 image")
+	}
+	if err := compareImage(c, image); err != nil {
+		t.Fatal(err)
+	}
+	c.banks[65535] = 1
+	if err := compareImage(c, image); err == nil || c.writes != 0 {
+		t.Fatal("lost final bank guard")
+	}
+}

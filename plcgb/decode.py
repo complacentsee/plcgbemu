@@ -4,11 +4,12 @@ from collections import deque
 from dataclasses import dataclass
 
 ENTRY = 0x100
+BANK = 0x4000
 MAX_BLOCK = 12
 MAX_INSNS = 1024
 # Pseudo-ops replace exact, side-effect-free LY polling loops.
 ENTER_BLANK, LEAVE_BLANK = 0x10000, 0x10001
-HALT, RETI, VBLANK = 0x76, 0xD9, 0x40
+HALT, RETI, VBLANK, TIMER = 0x76, 0xD9, 0x40, 0x50
 # An HRAM subroutine is only eligible if the runtime bytes match this
 # LDH [DMA],A / LD A,40 / DEC A / JR NZ,-3 / RET sequence.
 DMA_STUB = bytes.fromhex("e0 46 3e 28 3d 20 fd c9")
@@ -27,7 +28,7 @@ ROTATE_A = {0x07, 0x0F, 0x17, 0x1F}
 ALU_REG = range(0x80, 0xC0)
 ALU_IMM = range(0xC6, 0x100, 8)
 SIZES = {
-    1: {0, 0x09, 0x19, 0x29, 0x39, 0x2F, 0x37, 0x3F, 0xF3, 0xFB, HALT}
+    1: {0, 0x09, 0x19, 0x29, 0x39, 0x27, 0xF1, 0xF5, 0x2F, 0x37, 0x3F, 0xF3, 0xFB, HALT}
     | PUSH
     | POP
     | PAIR_INDIRECT
@@ -88,7 +89,7 @@ class Instruction:
 
 
 def decode(rom, pc):
-    if not (ENTRY <= pc < len(rom) or VBLANK <= pc < VBLANK + 8):
+    if not (ENTRY <= pc < len(rom) or VBLANK <= pc < VBLANK + 8 or TIMER <= pc < TIMER + 8):
         raise Unsupported(f"control flow outside cartridge program: ${pc:04X}")
     # Assemble the idiom from decoded instructions so absolute and short
     # addressing, and JP/JR back edges, use exactly the same checks.
@@ -123,28 +124,43 @@ def single(rom, pc):
 
 
 def discover(rom):
-    if len(rom) != 32768:
-        raise Unsupported(f"expected a 32 KiB image, got {len(rom)} bytes")
+    if len(rom) not in (32768, 65536):
+        raise Unsupported(f"expected a 32 or 64 KiB image, got {len(rom)} bytes")
+    banked = len(rom) == 65536
     if rom[0x143] == 0xC0:
         raise Unsupported("color-only cartridge")
-    for offset, field in ((0x147, "cartridge type"), (0x148, "ROM size"), (0x149, "cartridge RAM")):
-        if rom[offset]:
+    expected = (1, 1, 0) if banked else (0, 0, 0)
+    for offset, field in enumerate(("cartridge type", "ROM size", "cartridge RAM"), 0x147):
+        if rom[offset] != expected[offset - 0x147]:
             raise Unsupported(f"unsupported {field} code ${rom[offset]:02X} at ${offset:04X}")
+    # Keys are physical ROM offsets. Instruction operands and guest return
+    # addresses stay logical. A fixed-bank entry must decode in every bank.
+    views = [rom[:BANK] + rom[b : b + BANK] for b in range(BANK, len(rom), BANK)]
     queue, leaders = deque([ENTRY]), {ENTRY}
     instructions, occupied = {}, set()
+    timed = False
     while queue:
         pc = queue.popleft()
         if pc in instructions:
             continue
-        ins = decode(rom, pc)
+        offset = max(0, pc // BANK - 1) * BANK
+        ins = decode(views[offset // BANK], pc - offset)
+        if banked and ins.pc < BANK < ins.end:
+            raise Unsupported("instruction crosses a bank boundary")
+        if pc < ENTRY and ins.op in (HALT, LEAVE_BLANK):
+            raise Unsupported("frame boundaries must be outside interrupt vectors")
         if ins.op == HALT:
             # The next request resumes at HALT without replaying its prefix.
             leaders.add(pc)
             if not any(rom[VBLANK : VBLANK + 8]):
                 raise Unsupported(f"HALT $76 at ${pc:04X} needs a VBlank handler")
-        if pc < ENTRY and ins.end > VBLANK + 8:
-            raise Unsupported("instruction crosses the VBlank vector")
-        span = range(pc, ins.end)
+        if not timed and ins.op in (0xE0, 0xEA) and ins.arg == 0xFF07:
+            timed = True
+            queue.append(TIMER)
+            leaders.add(TIMER)
+        if pc < ENTRY and ins.end > (TIMER if pc >= TIMER else VBLANK) + 8:
+            raise Unsupported("instruction crosses the interrupt vector")
+        span = range(pc, pc + ins.size)
         if occupied.intersection(span):
             raise Unsupported(f"overlapping instructions near ${pc:04X}")
         occupied.update(span)
@@ -152,13 +168,21 @@ def discover(rom):
         if len(instructions) > MAX_INSNS:
             raise Unsupported("program exceeds the prototype instruction limit")
         for successor in ins.successors():
-            queue.append(successor)
-            if ins.op in ENDS:
-                leaders.add(successor)
+            if not 0 <= successor < 2 * BANK:
+                raise Unsupported(f"control flow outside cartridge program: ${successor:04X}")
+            targets = (successor,)
+            if banked and successor >= BANK:
+                targets = (successor + offset,) if pc >= BANK else range(successor, len(rom), BANK)
+            for target in targets:
+                queue.append(target)
+                if ins.op in ENDS or (banked and ins.pc < BANK <= successor):
+                    leaders.add(target)
+    if TIMER in instructions and not timed:
+        raise Unsupported("timer vector requires direct TAC configuration")
     operations = {ins.op for ins in instructions.values()}
     if HALT in operations and LEAVE_BLANK in operations:
         raise Unsupported("cannot mix HALT and end-of-VBlank polling boundaries")
-    if HALT not in operations and operations.intersection({0xFB, RETI}):
+    if HALT not in operations and (timed or operations.intersection({0xFB, RETI})):
         raise Unsupported("interrupts require a reachable HALT boundary")
     blocks, block = {}, []
     for pc, ins in sorted(instructions.items()):

@@ -17,6 +17,16 @@ python3 -m plcgb play --rom build/orbit.gb --port 8864
 
 Open [Orbit](http://127.0.0.1:8864/) and use the arrow keys to move the ship. **Space** pauses the animation. **Step** runs one interrupt and returns to the next wait. To try 8×16 sprites, build with `python3 -m examples.orbit --tall` and use `build/orbit-tall.gb`. See [validation results](docs/validation.md#orbit).
 
+## Exercise banked code and timers
+
+[Chrono](examples/chrono.py) uses Orbit's graphics to test 64 KiB MBC1 bank switching, AF stack operations, decimal arithmetic and timer interrupts together. The timer handler counts overflows and the VBlank handler calls different code at the same guest address. The [validation guide](docs/validation.md#chrono) explains what to check and how to compare generated instructions with `acd_go`.
+
+```sh
+python3 -m examples.chrono
+python3 -m tools.compat --emit build/chrono --keys RULD build/chrono.gb
+python3 -m plcgb play --rom build/chrono.gb --port 8865
+```
+
 ## Try Lampbank
 
 [Lampbank](examples/lampbank/main.asm) is an original four-board puzzle for the same translator. From the checkout root with Python 3.12+ and RGBDS 1.0.5 on PATH, run the following.
@@ -92,6 +102,6 @@ With `--emit`, each passing sample gets a separate folder with `PlcGbEmu.L5X`, a
 
 Compatibility checks, traces and PyBoy comparisons share the same input notation. Use `--keys "R.A."` for Right, release, A, release. Letters `R L U D A B S T` correspond to bits 0 through 7, with S for Select and T for Start. Use `--buttons "11 00"` for simultaneous Right+A followed by release. The browser accepts arrow keys, Z, X, left Shift and Enter, or the on-screen controls.
 
-The initial class is 32 KiB ROM-only DMG programs with supported opcodes and I/O, either an end-of-VBlank polling loop or a VBlank-only HALT loop, and a background or 8×8 or 8×16 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The two alternative profiles have offline coverage only.
+The supported DMG profiles cover 32 KiB ROM-only and a [64 KiB MBC1 subset](docs/design.md#banked-cartridges). Frames use LCD polling or HALT with VBlank and an optional timer. The viewer supports a background and 8×8 or 8×16 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The two alternative profiles have offline coverage only.
 
-The project omits audio, cartridge banking, asynchronous interrupts, cycle timing and a full pixel processor. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.
+The project omits audio, cartridge RAM, interrupts during active execution, cycle timing and a full pixel processor. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.

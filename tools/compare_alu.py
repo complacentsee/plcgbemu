@@ -37,7 +37,7 @@ def vectors():
                 code.extend(encoded)
                 for action in lower(decode(cartridge(encoded), 0x150)):
                     action.run(state)
-                # Reference-only instrumentation saves A and the Z/C bits of F.
+                # Reference-only instrumentation saves A and the upper bits of F.
                 pos = 0xC000 + len(expected)
                 code.extend(
                     [
@@ -48,13 +48,18 @@ def vectors():
                         0xC1,
                         0x79,
                         0xE6,
-                        0x90,
+                        0xF0,
                         0xEA,
                         (pos + 1) & 255,
                         (pos + 1) >> 8,
                     ]
                 )
-                expected.extend([state["GbA"], (state["GbNZ"] == 0) * 128 + state["GbCarry"] * 16])
+                expected.extend(
+                    [
+                        state["GbA"],
+                        (state["GbNZ"] == 0) * 128 + state["GbCarry"] * 16 + state["GbNH"],
+                    ]
+                )
     code.extend(bytes.fromhex("3e 01 ea ff cf 18 fe"))
     return cartridge(code), expected
 

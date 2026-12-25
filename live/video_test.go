@@ -110,7 +110,7 @@ func TestStreamStartsFreshOnce(t *testing.T) {
 	input.WriteString("1\n0\n")
 	var out bytes.Buffer
 	v := newPLC(0)
-	if err := stream(v, input, &out, time.Second); err != nil {
+	if err := stream(v, input, &out, time.Second, false); err != nil {
 		t.Fatal(err)
 	}
 	dec := json.NewDecoder(&out)

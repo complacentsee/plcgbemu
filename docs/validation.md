@@ -2,6 +2,54 @@
 
 Run from the repository root. The default workflow tests the original Pulse diagnostic. Additional local checks use a separate reference emulator and an optional Logix file converter. Nothing here downloads a project to hardware.
 
+## Chrono
+
+Use Python 3.12 with PyBoy 2.9.1. Chrono is a generated diagnostic. It exercises all 48 translated blocks with the sequence below. Its timer increments `$C003` four times per frame after the first VBlank. `$C004` is a packed decimal frame counter. The active bank stores its code identifier, direct read and indexed read at `$C005–$C007`. Each call uses the same logical entry at `$4000`.
+
+```sh
+python3 -m examples.chrono
+python3 -m tools.compare --rom build/chrono.gb --frames 300 --keys RULD
+python3 -m tools.compare_daa
+python3 -m tools.roundtrip --acd acd --rom build/chrono.gb --compare-flags
+```
+
+Both the timer heartbeat and the bank-dependent bytes matched PyBoy over 300 updates, along with registers at HALT, stack, video memory and pixels. The DAA test covers all 2,048 combinations of A, N, H and C through AF stack operations. It also exercises arbitrary low flag bits. Separate tests compare all four flags on 720 accumulator and 1,024 CB cases.
+
+The regular Chrono project passed Studio 20.01 export verification. On the paced emulated L61 v20.12.79, the live client verified all 65,536 ROM bytes before startup. It matched 128 updates with full checkpoints every 32, including the final update. Steady frames used 38 blocks over three scans. Median controller time was 2.215 ms and p95 was 4.733 ms. A separate 292-snapshot streaming run matched display bytes, PC, blocks and scans across reset and restart. The median was four CIP requests per regular update. No major or minor faults were reported. Physical L61 execution of Chrono remains untested.
+
+## Comparing flag calculations
+
+`tools.roundtrip --compare-flags` mints both variants, converts them back, checks their source and cartridge bytes, runs `acd refcheck` and prints compiler counters. Both variants of both projects had zero dangling references, no mint warnings and no withheld content with acd_go v0.7.524.
+
+| Image | Eager ST instructions | Default ST instructions | Eager bitwise expressions | Default bitwise expressions |
+| --- | ---: | ---: | ---: | ---: |
+| Playable Bricks | 1,824 | 1,613 | 178 | 103 |
+| Chrono | 3,513 | 3,466 | 242 | 225 |
+
+These are static compiler counts. The bitwise columns use the `st-expression-bitwise-short-family` counter. Chrono uses N and H, so the compiler must retain more flag calculations. For independent execution measurements, generate both builds from the same ROM and replay an identical trace against each freshly initialized controller.
+
+```sh
+python3 -m tools.flag_cost --rom build/bricks-play.gb --keys "$(python3 -c 'print(("R"*32+"L"*32)*4)')"
+python3 -m plcgb build --rom build/bricks-play.gb --out build/default
+python3 -m plcgb build --rom build/bricks-play.gb --eager-flags --out build/eager
+python3 -m tools.live_trace --rom build/bricks-play.gb --keys "$(python3 -c 'print(("R"*32+"L"*32)*4)')" --full-every 64 > build/flags.jsonl
+```
+
+`tools.flag_cost` compares every observed N/H read, remaining state, memory, blocks and scans after each update. It counts writes in the model. Over those 256 inputs, playable Bricks went from 23,802 N/H writes to zero and Chrono went from 8,440 to 5,624. Startup is counted separately. These counts exclude operations inside the PLC runtime.
+
+### Paced L61 emulator timing
+
+Both Bricks projects passed Studio export verification. One initial cold boot entered the emulator assertion handler before validation. Restoring the same checkpoint again succeeded. The first two pairs under heavy host load gave inconsistent results. Median controller times were 2,438.5 µs eager and 1,926.5 µs default in the first pair, then 1,952 µs default and 1,449.5 µs eager in reverse order.
+
+After host load subsided, four fresh emulator restores replayed the same trace in eager, default, default, eager order. The run medians were 984.5, 877, 883.5 and 969.5 µs. All commands matched including PC, blocks, scans and sampled bytes. The table pools the 512 regular updates per variant in that repeat, excluding startup.
+
+| Bricks build | Median controller | p95 controller | Median CIP command to echo |
+| --- | ---: | ---: | ---: |
+| Eager | 975.5 µs | 1,110 µs | 5,468 µs |
+| Default | 880 µs | 992 µs | 5,410.5 µs |
+
+The repeat showed 9.8% lower median controller time for the default build. Both variants still used a median of five scans. The command-to-echo improvement was about 1%. This measures the cost of always computing the newly supported flags on an emulator. It cannot establish a speedup over the earlier translator or predict physical L61 timing.
+
 ## Orbit
 
 Build both sprite sizes and run the same input sequence with PyBoy 2.9.1 installed. The comparator counts three VBlank entries during startup, removes the hook, then checks the parked PC, stack pointer, mutable memory including high RAM, and all pixels. The polling tests still align using the LCD wait loop.
@@ -118,7 +166,7 @@ python3 -m tools.live_trace --rom build/bricks.gb \
 build/live -controller "$PLC_ADDR" -slot 0
 ```
 
-Start with a newly initialized session, ready = 1, command = done = 0, and no faults. The client checks all 32 KiB of ROM in guest memory before sending command 256. Each successful result requires a matching command echo, block count, scan count, PC, memory samples and a stable second read. A failure stops the run. Check the exit status before summarizing. Replaying requires a fresh Run initialization.
+Start with a newly initialized session, ready = 1, command = done = 0, and no faults. The client compares all 32 KiB in guest memory or the full 64 KiB banked cartridge via GbRom before sending command 256. Each successful result requires a matching command echo, block count, scan count, PC, memory samples and a stable second read. A failure stops the run. Check the exit status before summarizing. Replaying requires a fresh Run initialization.
 
 ```sh
 build/live -controller "$PLC_ADDR" -slot 0 -execute < build/trace.jsonl > build/results.jsonl &&
@@ -162,7 +210,7 @@ python3 -m tools.roundtrip --acd acd --profile profiles/l62-v20.json
 
 Both alternative Pulse projects preserved the processor and project revisions, tag shapes, source and ROM through offline conversion. The v19 report had 85 unmeasured and 7 unresolved entries. The L62 v20 report had 15 unmeasured and 7 unresolved. Neither alternate profile has a Studio or hardware run.
 
-The independent PyBoy diagnostic checks 720 accumulator, zero and carry results across 72 encodings, five operand pairs and two carry inputs. The diagnostic uses reference-only instrumentation to save flags. This is an offline instruction test. Hardware coverage is limited to paths taken by the Bricks trace.
+The independent PyBoy diagnostic checks 720 accumulator and packed flag results across 72 encodings, five operand pairs and two carry inputs. The diagnostic uses reference-only instrumentation to save flags. This is an offline instruction test. Hardware coverage is limited to paths taken by the Bricks trace.
 
 ## Live display results
 

@@ -25,6 +25,8 @@ class Expr:
     right: object = None
 
     def __str__(self):
+        if self.op == "rom":
+            return f"GbRom[{self.left}]"
         if self.op == "[]":
             return f"GbMem[{self.left}]"
         return f"({self.left} {self.op} {self.right})"
@@ -40,6 +42,8 @@ def value(x, state):
     if isinstance(x, str):
         return state[x]
     a = value(x.left, state)
+    if x.op == "rom":
+        return state["GbRom"][a]
     if x.op == "[]":
         return state["GbMem"][a]
     return OPS[x.op](a, value(x.right, state))
@@ -89,18 +93,26 @@ class CopyOam:
     """One bounded transfer. GbAddr and GbTmp are instruction-local scratch."""
 
     page: object
+    window: bool = False
 
     def run(self, state):
         start = value(self.page, state) * 256
         ram = state["GbMem"]
-        ram[0xFE00:0xFEA0] = ram[start : start + 160]
+        source = ram
+        if self.window:
+            start += state["GbOffset"]
+            source = state["GbRom"]
+        ram[0xFE00:0xFEA0] = source[start : start + 160]
 
     def st(self, pad, after_write=None):
         yield f"{pad}GbAddr := {self.page} * 256;"
+        source = mem("GbAddr")
+        if self.window:
+            source = Expr("rom", Expr("+", "GbAddr", "GbOffset"))
         yield f"{pad}GbTmp := 65024;"
         yield f"{pad}WHILE GbTmp < 65184 DO"
-        yield f"{pad}    IF GbMem[GbTmp] <> GbMem[GbAddr] THEN"
-        yield from Store(mem("GbTmp"), mem("GbAddr")).st(pad + "        ", after_write)
+        yield f"{pad}    IF GbMem[GbTmp] <> {source} THEN"
+        yield from Store(mem("GbTmp"), source).st(pad + "        ", after_write)
         yield f"{pad}    END_IF;"
         yield f"{pad}    GbAddr := GbAddr + 1;"
         yield f"{pad}    GbTmp := GbTmp + 1;"

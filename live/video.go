@@ -138,7 +138,7 @@ func (s *session) attach(rom []byte) (picture, error) {
 	if err != nil {
 		return picture{}, err
 	}
-	if len(rom) != 32768 || (prev != 0 && prev < 256) {
+	if !validImage(rom) || (prev != 0 && prev < 256) {
 		return picture{}, errors.New("invalid cartridge or command")
 	}
 	if err := checkIdle(s, prev); err != nil {
@@ -147,7 +147,7 @@ func (s *session) attach(rom []byte) (picture, error) {
 	if _, err := s.poll(); err != nil {
 		return picture{}, err
 	}
-	if err := compare(s, sample{0, rom}); err != nil {
+	if err := compareImage(s, rom); err != nil {
 		return picture{}, fmt.Errorf("image check: %w", err)
 	}
 	if err := checkIdle(s, prev); err != nil {
@@ -222,10 +222,14 @@ func (s *session) exclusive() error {
 }
 
 // Read one ROM, then a button mask per line. Never advance while idle.
-func stream(c controller, in io.Reader, out io.Writer, limit time.Duration) error {
+func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool) error {
 	s := &session{c: c, limit: limit}
 	src := bufio.NewReader(in)
-	rom := make([]byte, 32768)
+	size := 32768
+	if banked {
+		size *= 2
+	}
+	rom := make([]byte, size)
 	if _, err := io.ReadFull(src, rom); err != nil {
 		return err
 	}

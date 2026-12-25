@@ -22,6 +22,10 @@ jobs:
       - run: python -m tools.compat --emit build/orbit --keys RULD build/orbit.gb
       - run: python -m tools.compare_alu
       - run: python -m tools.compare_cb
+      - run: python -m tools.compare_daa
+      - run: python -m examples.chrono
+      - run: python -m tools.compare --rom build/chrono.gb --frames 300 --keys RULD
+      - run: python -m tools.compat --emit build/chrono --keys RULD build/chrono.gb
       - run: python -m tools.compat --emit build/candidates --buttons "01 10 22 00 80"
       - run: python -m tools.compat --profile profiles/l61-v19.json
       - uses: actions/setup-go@v5

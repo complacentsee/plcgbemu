@@ -49,14 +49,38 @@ func (r sample) valid() error {
 	return nil
 }
 
+func validImage(rom []byte) bool {
+	if len(rom) != 32768 && len(rom) != 65536 {
+		return false
+	}
+	kind := byte(len(rom)/32768 - 1)
+	return rom[0x147] == kind && rom[0x148] == kind && rom[0x149] == 0
+}
+
+func compareImage(c controller, rom []byte) error {
+	if !validImage(rom) {
+		return errors.New("invalid cartridge header or size")
+	}
+	// A banked image lives in a separate, read-only global array. Never
+	// substitute the initial 32 KiB view for a complete cartridge check.
+	if len(rom) == 65536 {
+		return compareTag(c, "GbRom", sample{0, rom})
+	}
+	return compare(c, sample{0, rom})
+}
+
 func compare(c controller, r sample) error {
+	return compareTag(c, "GbMem", r)
+}
+
+func compareTag(c controller, tag string, r sample) error {
 	if err := r.valid(); err != nil {
 		return err
 	}
 	for i := 0; i < len(r.Data); i += 110 {
 		end := min(i+110, len(r.Data))
 		data := make([]int32, end-i)
-		if err := readWords(c, r.Start+i, data); err != nil {
+		if err := readArray(c, tag, r.Start+i, data); err != nil {
 			return err
 		}
 		for j, b := range data {
@@ -173,13 +197,13 @@ func verify(c controller, in io.Reader, out io.Writer, limit time.Duration) erro
 	if err := dec.Decode(&header); err != nil {
 		return err
 	}
-	if len(header.ROM) != 32768 {
-		return errors.New("expected a 32 KiB ROM")
+	if !validImage(header.ROM) {
+		return errors.New("expected a 32 KiB ROM or 64 KiB MBC1 image")
 	}
 	if err := checkIdle(c, 0); err != nil {
 		return err
 	}
-	if err := compare(c, sample{0, header.ROM}); err != nil {
+	if err := compareImage(c, header.ROM); err != nil {
 		return fmt.Errorf("image check: %w", err)
 	}
 	var prev int32
@@ -206,10 +230,14 @@ func verify(c controller, in io.Reader, out io.Writer, limit time.Duration) erro
 func run() error {
 	host := flag.String("controller", "", "dedicated test controller address or host:port (required)")
 	slot := flag.Int("slot", 0, "controller slot")
+	banked := flag.Bool("mbc1", false, "expect a 64 KiB MBC1 image in stream mode")
 	video := flag.Bool("stream", false, "drive a local display from stdin, using GbCommand")
 	execute := flag.Bool("execute", false, "write GbCommand for a matching trace on stdin")
 	limit := flag.Duration("timeout", 15*time.Second, "response deadline per command")
 	flag.Parse()
+	if *banked && !*video {
+		return errors.New("-mbc1 requires -stream")
+	}
 	if *video && *execute {
 		return errors.New("choose -stream or -execute")
 	}
@@ -243,7 +271,7 @@ func run() error {
 		return err
 	}
 	if *video {
-		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit), check())
+		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit, *banked), check())
 	}
 	if !*execute {
 		for _, name := range []string{"GbReady", "GbDone", "GbCommand", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFault", "GbFaultPC"} {
@@ -265,7 +293,11 @@ func main() {
 }
 
 func readWords(c controller, addr int, data []int32) error {
-	name := fmt.Sprintf("GbMem[%d]", addr)
+	return readArray(c, "GbMem", addr, data)
+}
+
+func readArray(c controller, tag string, addr int, data []int32) error {
+	name := fmt.Sprintf("%s[%d]", tag, addr)
 	// gologix returns a scalar for a one-element read, including a short tail.
 	var dst any = data
 	if len(data) == 1 {

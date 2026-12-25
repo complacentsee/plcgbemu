@@ -1,5 +1,6 @@
 """Execute translated blocks off-device, with the same scan and request limits."""
 
+from . import timer
 from .compiler import SCALARS, compile_rom
 from .decode import ENTRY
 from .target import DEFAULT
@@ -20,13 +21,16 @@ IO = {0xFF00: 48, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
 
 
 class Machine:
-    def __init__(self, rom, schedule=DEFAULT.schedule):
+    def __init__(self, rom, schedule=DEFAULT.schedule, *, eager_flags=False):
         self.schedule = schedule
-        self.code = compile_rom(rom)
+        rom = bytes(rom)
+        self.code = compile_rom(rom, eager_flags=eager_flags)
         self.state = dict.fromkeys(SCALARS, 0)
         self.state.update(RESET)
+        self.state.update(dict.fromkeys(timer.TAGS, 0))
         self.mem = bytearray(65536)
-        self.mem[: len(rom)] = rom
+        self.mem[:32768] = rom[:32768]
+        self.state.update(GbRom=rom, GbOffset=0)
         for address, byte in IO.items():
             self.mem[address] = byte
         self.state["GbMem"] = self.mem
@@ -46,6 +50,11 @@ class Machine:
             self.scans = scan
             for _ in range(self.schedule.blocks_per_scan):
                 pc = s["GbPC"]
+                if 0x4000 <= pc < 0x8000:
+                    pc += s["GbOffset"]
+                elif pc >= 0x8000:
+                    s["GbFault"] = 1
+                    raise RuntimeError(f"fault 1 in block ${pc:04X}")
                 self.visited.add(pc)
                 self.blocks += 1
                 if pc not in self.code:

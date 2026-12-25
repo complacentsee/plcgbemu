@@ -57,15 +57,28 @@ def validate(source, exported, rom, report):
     print("Mint accounting:", report["gaps_by_class"])
 
 
-def run(acd, rom, target=DEFAULT):
+def run(acd, rom, target=DEFAULT, *, eager_flags=False):
     with TemporaryDirectory() as folder:
         path = Path(folder)
         src, dst = path / "Source.L5X", path / "Export.L5X"
         image, report = path / "Test.ACD", path / "counts.json"
-        src.write_bytes(project(rom, target))
+        src.write_bytes(project(rom, target, eager_flags=eager_flags))
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
         subprocess.run([acd, "convert", image, dst], check=True)
-        validate(ET.parse(src), ET.parse(dst), rom, json.loads(report.read_text()))
+        counts = json.loads(report.read_text())
+        validate(ET.parse(src), ET.parse(dst), rom, counts)
+        refs = json.loads(subprocess.check_output([acd, "refcheck", image, "--json"]))
+        require(refs["dangling_refs"] == 0, "dangling ACD references")
+        fields = (
+            "st-instructions-compiled",
+            "st-operands-mangled",
+            "st-expression-bitwise-short-family",
+        )
+        return {
+            "acd_bytes": image.stat().st_size,
+            "dangling_refs": refs["dangling_refs"],
+            **{name: counts["counters"][name]["n"] for name in fields},
+        }
 
 
 if __name__ == "__main__":
@@ -73,6 +86,15 @@ if __name__ == "__main__":
     cli.add_argument("--acd", default="acd")
     cli.add_argument("--rom", type=Path)
     cli.add_argument("--profile", type=Path)
+    cli.add_argument(
+        "--compare-flags",
+        action="store_true",
+        help="also compile all N/H writes and compare acd_go counters",
+    )
     args = cli.parse_args()
     target = load(args.profile)
-    run(args.acd, args.rom.read_bytes() if args.rom else pulse(), target)
+    rom = args.rom.read_bytes() if args.rom else pulse()
+    result = {"default": run(args.acd, rom, target)}
+    if args.compare_flags:
+        result["eager"] = run(args.acd, rom, target, eager_flags=True)
+    print(json.dumps(result, sort_keys=True))

@@ -13,9 +13,11 @@ from .target import load
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Translate a ROM-only DMG test program for Logix")
+    parser = argparse.ArgumentParser(description="Translate a DMG test program for Logix")
     parser.add_argument("command", choices=["inspect", "build", "trace", "play", "live"])
-    parser.add_argument("--rom", type=Path, help="32 KiB ROM-only image (default: built-in Pulse)")
+    parser.add_argument(
+        "--rom", type=Path, help="32 KiB ROM-only or 64 KiB MBC1 image (default: built-in Pulse)"
+    )
     parser.add_argument("--out", type=Path, default=Path("build"))
     add_inputs(parser, default="..RRRRLL")
     parser.add_argument("--port", type=int, help="loopback port (8861 offline, 8862 live)")
@@ -23,7 +25,12 @@ def main():
     parser.add_argument("--controller", help="dedicated PLC address for live mode")
     parser.add_argument("--slot", type=int, default=0)
     parser.add_argument("--bridge", type=Path, default=Path("build/live"))
+    parser.add_argument(
+        "--eager-flags", action="store_true", help="build comparison ST with all N/H calculations"
+    )
     args = parser.parse_args()
+    if args.eager_flags and args.command != "build":
+        parser.error("--eager-flags applies only to build")
     if args.port is None:
         args.port = 8862 if args.command == "live" else 8861
     try:
@@ -53,7 +60,7 @@ def main():
         args.out.mkdir(parents=True, exist_ok=True)
         if args.command == "build":
             dest = args.out / "PlcGbEmu.L5X"
-            dest.write_bytes(project(rom, target))
+            dest.write_bytes(project(rom, target, eager_flags=args.eager_flags))
             print(f"Wrote {dest} (includes cartridge data)")
             return
         sequence = inputs(args)

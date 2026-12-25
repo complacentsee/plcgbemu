@@ -2,7 +2,9 @@
 
 from xml.etree import ElementTree as ET
 
+from . import timer
 from .compiler import SCALARS, compile_rom
+from .decode import TIMER
 from .model import IO, RESET
 from .target import DEFAULT
 
@@ -40,8 +42,17 @@ def record_video(pad, address):
     yield f"{pad}END_IF;"
 
 
-def dispatch(code):
-    yield "CASE GbPC OF"
+def dispatch(code, banked=False):
+    if banked:
+        yield "GbDispatch := GbPC;"
+        yield "IF GbPC >= 32768 THEN"
+        yield "    GbDispatch := -1;"
+        yield "ELSIF GbPC >= 16384 THEN"
+        yield "    GbDispatch := GbPC + GbOffset;"
+        yield "END_IF;"
+        yield "CASE GbDispatch OF"
+    else:
+        yield "CASE GbPC OF"
     for pc, actions in code.items():
         yield f"    {pc}:"
         for action in actions:
@@ -51,7 +62,12 @@ def dispatch(code):
     yield "END_CASE;"
 
 
-def reset_lines():
+def reset_lines(banked=False, timed=False):
+    if timed:
+        for name in timer.TAGS:
+            yield f"{name} := 0;"
+    if banked:
+        yield "GbOffset := 0;"
     yield "GbVideo[0] := 0;"
     yield f"GbVideo[1] := {VIDEO_VERSION};"
     yield "GbVideo[2] := 0;"
@@ -159,8 +175,8 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def project(rom, target=DEFAULT):
-    code = compile_rom(rom)
+def project(rom, target=DEFAULT, *, eager_flags=False):
+    code = compile_rom(rom, eager_flags=eager_flags)
     root = ET.Element(
         "RSLogix5000Content",
         SchemaRevision="1.0",
@@ -200,7 +216,17 @@ def project(rom, target=DEFAULT):
         Disabled="false",
     )
     local = sub(program, "Tags")
-    tag(local, "GbRom", length=len(rom), initial=rom)
+    timed = TIMER in code
+    if timed:
+        for name in timer.TAGS:
+            tag(local, name)
+    banked = len(rom) == 65536
+    if banked:
+        tag(tags, "GbRom", "Read Only", len(rom), rom)
+        tag(local, "GbOffset")
+        tag(local, "GbDispatch")
+    else:
+        tag(local, "GbRom", length=len(rom), initial=rom)
     tag(local, "GbClock", length=2)
     tag(local, "GbZero", length=target.schedule.init_words)
     for name in (*SCALARS, *WORK):
@@ -212,9 +238,9 @@ def project(rom, target=DEFAULT):
     for i, rung in enumerate(("XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);")):
         sub(sub(ladder, "Rung", Number=str(i), Type="N"), "Text").text = rung
     for name, lines in [
-        ("BeginRun", reset_lines()),
+        ("BeginRun", reset_lines(banked, timed)),
         ("StepScan", main(target.schedule).splitlines()),
-        ("ExecuteBlock", dispatch(code)),
+        ("ExecuteBlock", dispatch(code, banked)),
     ]:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")
         for number, line in enumerate(lines):

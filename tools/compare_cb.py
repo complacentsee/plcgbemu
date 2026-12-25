@@ -28,7 +28,7 @@ def vectors():
                 code.append(0x3C)  # INC A
             if carry:
                 code.append(0x37)
-            state.update(GbCarry=carry, GbNZ=int(not z), GbFault=0)
+            state.update(GbNH=0, GbCarry=carry, GbNZ=int(not z), GbFault=0)
             if reg == 6:
                 state.update(GbH=0xD0, GbL=0)
                 state["GbMem"][0xD000] = operand
@@ -41,7 +41,7 @@ def vectors():
                 action.run(state)
             value = state[REGS[reg]] if reg != 6 else state["GbMem"][0xD000]
             pos = 0xC000 + len(expected)
-            # Store A, then snapshot the zero/carry flags with reference-only instructions.
+            # Store A, then snapshot the flags with reference-only instructions.
             code.extend(
                 [
                     0xEA,
@@ -51,13 +51,15 @@ def vectors():
                     0xC1,
                     0x79,
                     0xE6,
-                    0x90,
+                    0xF0,
                     0xEA,
                     (pos + 1) & 255,
                     (pos + 1) >> 8,
                 ]
             )
-            expected.extend([value, (state["GbNZ"] == 0) * 128 + state["GbCarry"] * 16])
+            expected.extend(
+                [value, (state["GbNZ"] == 0) * 128 + state["GbCarry"] * 16 + state["GbNH"]]
+            )
     code.extend(bytes.fromhex("3e 01 ea ff cf 18 fe"))
     return cartridge(code), expected
 

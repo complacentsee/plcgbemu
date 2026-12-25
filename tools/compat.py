@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from plcgb.buttons import add_inputs, inputs, masks
-from plcgb.decode import ENTER_BLANK, HALT, LEAVE_BLANK, discover
+from plcgb.decode import BANK, ENTER_BLANK, HALT, LEAVE_BLANK, TIMER, discover
 from plcgb.display import pixels
 from plcgb.logix import project
 from plcgb.model import Machine
@@ -23,6 +23,8 @@ def screen(rom, keys, target=DEFAULT):
         blocks = discover(rom)
         instructions = [i for block in blocks.values() for i in block]
         report.update(
+            rom_banks=len(rom) // BANK,
+            timer=TIMER in blocks,
             sites=len(instructions),
             blocks=len(blocks),
             enter_waits=sum(i.op == ENTER_BLANK for i in instructions),

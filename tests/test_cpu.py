@@ -19,7 +19,6 @@ class DecodeTests(unittest.TestCase):
             "c3 51 01",
             "c3 00 80",
             "31 00 c0",  # stack outside HRAM
-            "f5",  # PUSH AF needs the unmodeled N/H flags
             "76",
             "fa 44 ff fe 90 da 51 01",
             "ea 00 40",

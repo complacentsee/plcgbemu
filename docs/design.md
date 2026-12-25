@@ -8,7 +8,7 @@ This design keeps guest registers, control flow, RAM, input processing and graph
 
 ```mermaid
 flowchart TD
-    R[32 KiB ROM] --> D[Decode reachable instructions]
+    R[32 or 64 KiB ROM] --> D[Decode reachable instructions]
     D --> B[Bounded basic blocks]
     B --> M[Host model]
     B --> L[Logix v20 project]
@@ -32,7 +32,9 @@ flowchart TD
 
 The [instruction encoding](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md) supplies the operation and operand fields. All eight accumulator operations accept registers, memory at HL and immediate bytes. INC and DEC work on all eight byte operands. Indirect memory operands use the same address guards as loads and stores. The translator never selects rules by a game title, ROM hash or instruction address. The checker reports the first unsupported reachable site or sampled failure. It cannot guarantee that other button sequences will work.
 
-The decoder accepts 223 unprefixed opcodes plus all 256 CB encodings. The latter include rotates, shifts, swap, bit tests, reset and set for all registers and guarded HL operands. Conditional calls share the return-address checks used by ordinary calls. BC, DE and HL can be pushed and popped. Loading SP accepts only high RAM addresses from $FF80 through $FFFE. AF stack operations and DAA remain unsupported because they need additional flag state. The second frame mode supports DI, EI, HALT and RETI under the conditions below.
+The decoder accepts 226 unprefixed opcodes plus all 256 CB encodings. The latter include rotates, shifts, swap, bit tests, reset and set for all registers and guarded HL operands. Conditional calls share the return-address checks used by ordinary calls. AF, BC, DE and HL can be pushed and popped. Loading SP accepts only high RAM addresses from $FF80 through $FFFE. POP AF ignores the low nibble of F. DAA consumes the subtraction, half-carry and carry bits. The second frame mode supports DI, EI, HALT and RETI under the conditions below.
+
+The compiler keeps the zero predicate and carry separately. `GbNH` stores subtraction and half-carry at their packed flag positions. If no reachable instruction reads these bits, the compiler removes their redundant calculations. Otherwise it walks each block backwards and drops only writes overwritten before a read. It treats flags as live at block exits, including branches, calls and interrupts. The eager comparison build preserves every calculation. This optimization changes neither the block budget nor the scan schedule.
 
 The compatibility report distinguishes statically reachable blocks from those entered by the model under a specific input sequence. Full block coverage can still miss branch outcomes, invalid indirect addresses and timing-sensitive behavior.
 
@@ -40,13 +42,27 @@ The compatibility report distinguishes statically reachable blocks from those en
 
 The target waits for LCD scanline 144 with `LD A,[LY]`, `CP 144`, then a carry-conditioned jump back to the same load. The compiler accepts absolute or high-memory loads and either JP or JR carry conditions. The comparison must be against 144 and the jump must target the load exactly. It synthesizes the successful comparison at line 144 on entry or line 0 on exit. Leaving VBlank publishes a snapshot. A disabled LCD at either wait faults in this profile.
 
-This removes the cost of busy waiting. It cannot preserve sub-frame effects or interrupt timing. Any other direct LY read is rejected. The model tracks the zero predicate and carry. The supported instruction set cannot read the N or H flags. There is no guest clock, timer interrupt or automatic 59.7 Hz scheduler.
+This removes the cost of busy waiting. It cannot preserve sub-frame effects or interrupt timing. Any other direct LY read is rejected. There is no automatic 59.7 Hz scheduler.
 
 ### Interrupt frames
 
-A second mode supports programs that wait in HALT with the LCD on, interrupts enabled and only VBlank selected. The decoder follows both the handler at `$0040` and the instruction after HALT. The eight-byte vector can contain a short handler or jump into ordinary cartridge code. Each HALT starts a separate block, so waking cannot repeat earlier instructions. The first visit publishes a snapshot with the PC parked at HALT. The next command supplies one VBlank event, pushes the continuation into high RAM, clears IME and the VBlank request, then enters the handler. RETI restores the PC and enables interrupts.
+A second mode supports programs that wait in HALT with the LCD on, interrupts enabled and VBlank selected. The decoder follows both the handler at `$0040` and the instruction after HALT. The eight-byte vector can contain a short handler or jump into ordinary cartridge code. Each HALT starts a separate block, so waking cannot repeat earlier instructions. The first visit publishes a snapshot with the PC parked at HALT. The next command supplies one VBlank event, pushes the continuation into high RAM, clears IME and the VBlank request, then enters the handler. RETI restores the PC and enables interrupts.
 
-The translator accepts direct IE reads and writes of 0 or 1, plus writes of zero to IF. It rejects IF polling and mixed HALT and end-of-VBlank polling boundaries. Startup can still poll for entry into VBlank. The only interrupt edge occurs after reaching HALT, so EI's one-instruction delay is implicit. Code that depends on [interrupt timing](https://gbdev.io/pandocs/Interrupts.html), the HALT bug, nested interrupts or events during active execution is outside this profile.
+The VBlank-only profile accepts direct IE reads and writes of 0 or 1, plus writes of zero to IF. It rejects IF polling and mixed HALT and end-of-VBlank polling boundaries. Startup can still poll for entry into VBlank. The only interrupt edge occurs after reaching HALT, so EI's one-instruction delay is implicit. Code that depends on [interrupt timing](https://gbdev.io/pandocs/Interrupts.html), the HALT bug, nested interrupts or events during active execution is outside this profile.
+
+### Timer interrupts
+
+A reachable direct TAC write selects the [timer](https://gbdev.io/pandocs/Timer_and_Divider_Registers.html) profile. It requires a handler at `$0050` and IE = 5 at HALT. Direct TIMA, TMA and TAC writes are supported. Writing DIV requires a stopped timer. Polling timer registers, timer-only wakeups without VBlank, and mid-instruction events are unsupported.
+
+Each request advances a virtual 70,224-clock frame. The scheduler jumps between overflows and VBlank at HALT, retaining fractional timer progress. TAC selects 1,024, 16, 64 or 256 clocks per increment. Overflow reloads TIMA from TMA and dispatches the timer handler through the guest stack. Each return to HALT continues the same request until VBlank. On a tie VBlank goes first and the timer remains pending. Timer handlers consume the regular scan budget. A high interrupt rate can exhaust it.
+
+The first wait defines the frame origin. TAC writes restart the modeled phase. Guest instructions and interrupt entry consume no virtual time. Games relying on divider phase, delayed reload, timing races or the exact position of an interrupt within running code need a different timing model.
+
+### Banked cartridges
+
+The [MBC1](https://gbdev.io/pandocs/MBC1.html) profile accepts 64 KiB images with type 1, size 1 and no cartridge RAM. Code in the fixed bank can write 0–3 to `$2000–$3FFF`. Values 0 and 1 select bank 1. The decoder checks each fixed-bank transfer into `$4000–$7FFF` in all three possible banks. A missing or unsupported routine in any candidate can reject an image even when the game never selects that bank. Instructions cannot straddle a bank boundary.
+
+The guest PC and return addresses stay logical. The controller adds `GbOffset` only for dispatch and reads in the selected ROM window, including DMA. This avoids a 16 KiB copy per switch. `GbMem` retains the initial lower 32 KiB image. The banked project exposes the complete `GbRom` as read-only for the client's pre-command image comparison. The Python bridge passes `-mbc1` to the Go stream client for these images. Rebuild that client before using banked projects.
 
 ### Sprite transfers
 
@@ -58,14 +74,14 @@ The Game Boy has [bus restrictions during OAM DMA](https://gbdev.io/pandocs/OAM_
 
 | Tag | DINTs | Payload | Use |
 | --- | ---: | ---: | --- |
-| GbRom | 32,768 | 128 KiB | Immutable translation input at startup |
+| GbRom | 32,768 or 65,536 | 128 or 256 KiB | Immutable cartridge |
 | GbMem | 65,536 | 256 KiB | Byte-addressed guest space, one unsigned byte per DINT |
 | GbZero | 256 | 1 KiB | Private zero source for the default RAM initialization batch |
 | GbClock | 2 | 8 B | Wall-clock sampling |
 
-The two large arrays use 384 KiB before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the ROM and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
+The two large arrays use 384 KiB for ROM-only images or 512 KiB for MBC1 before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the initial ROM window and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
 
-The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Direct and indirect accesses to echo RAM at `$E000–$FDFF` use the corresponding working RAM bytes at `$C000–$DDFF`. Indirect I/O, banking, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and [8×8 or 8×16 objects](https://gbdev.io/pandocs/OAM.html), including pixel priority. It rejects the window.
+The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Direct and indirect accesses to echo RAM at `$E000–$FDFF` use the corresponding working RAM bytes at `$C000–$DDFF`. Indirect I/O, other bank controllers, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and [8×8 or 8×16 objects](https://gbdev.io/pandocs/OAM.html), including pixel priority. It rejects the window.
 
 ## Target profiles
 
@@ -92,7 +108,7 @@ Only `GbCommand` is externally writable. The remaining exposed tags are read-onl
 | GbFrameUs | Elapsed microseconds from command acceptance to yield, including intervening scans. Counter wraps every 2³⁰ µs |
 | GbPC | Next block address |
 | GbFaultPC | Last dispatched block on a fault |
-| GbFault | 0 healthy, 1 unknown PC, 2 indirect memory violation, 3 unsupported LCD wait, 4 stack bounds, 5 request budget exhausted, 6 unsupported interrupt state, 7 unsupported DMA page or HRAM routine |
+| GbFault | 0 healthy, 1 unknown PC, 2 indirect memory violation, 3 unsupported LCD wait, 4 stack bounds, 5 request budget exhausted, 6 unsupported interrupt state, 7 unsupported DMA page or HRAM routine, 8 unsupported bank switch, 9 DIV reset during timer operation |
 
 Faults latch until the next Run initialization. A failed block can partially update guest state. Never publish a faulted snapshot.
 

@@ -1,0 +1,79 @@
+# Executing a monochrome Game Boy program on the L61
+
+## Question and scope
+
+How many bounded Logix scans does one game update consume, and how much time remains to publish its display? The first milestone is correct execution of a small, fixed program. Rack Zero's frame rate cannot answer this question because cached views skip much of its work.
+
+This design keeps guest registers, control flow, RAM, input processing and graphics memory on the controller. The current preview evaluates the same translated operations in Python. Its display decoder runs on the host. A live CIP bridge and controller-side pixel composition are separate milestones.
+
+```mermaid
+flowchart TD
+    R[32 KiB ROM] --> D[Decode reachable instructions]
+    D --> B[Bounded basic blocks]
+    B --> M[Host model]
+    B --> L[Logix v20 project]
+    R --> P[PyBoy reference]
+    M --> V[Compare memory and visible pixels]
+    P --> V
+    L --> A[Offline ACD round trip]
+    A -. planned .-> C[Isolated L61 execution]
+    C -. snapshot .-> V
+```
+
+## Compilation
+
+1. [Decode](../plcgb/decode.py) follows reachable control flow from address `0x0100`. A call contributes its destination and return site. A conditional jump contributes both possible successors. Unreachable tile and map data stay data.
+2. Split at branch targets, transfers and every 12 decoded sites at most. Cap the whole translation at 1,024 sites. Reject unsupported reachable opcodes, overlapping instruction ranges and jumps outside the supported program window. A recognized polling loop counts as one site.
+3. [Lower](../plcgb/compiler.py) each instruction into arithmetic, memory accesses and branches. Registers live in DINTs. Writes mask back to 8 or 16 bits. The extra bits keep carries and borrows visible without overflowing the PLC. Division used for shifts discards the low bits first.
+4. [Run the operations locally](../plcgb/model.py) or [emit Structured Text](../plcgb/logix.py). A CASE on the guest PC dispatches one straight-line block at a time. A guest CALL puts a little-endian return address in high RAM. Guest call depth does not consume Logix subroutine depth.
+
+### Timing shortcut
+
+The target waits for LCD scanline 144 with `LD A,[LY]`, `CP 144`, then a carry-conditioned jump back to the same load. The compiler recognizes only the exact eight-byte absolute form, including the back edge. It synthesizes the successful comparison at line 144 on entry or line 0 on exit. Leaving VBlank publishes a snapshot. A disabled LCD at either wait faults in this profile.
+
+This removes the cost of busy waiting. It cannot preserve sub-frame effects or interrupt timing. Any other direct LY read is rejected. The model tracks the zero predicate and carry. The supported instruction set cannot read the N or H flags. There is no guest clock, timer interrupt or automatic 59.7 Hz scheduler.
+
+### Memory budget
+
+| Tag | DINTs | Payload | Use |
+| --- | ---: | ---: | --- |
+| GbRom | 32,768 | 128 KiB | Immutable translation input at startup |
+| GbMem | 65,536 | 256 KiB | Byte-addressed guest space, one unsigned byte per DINT |
+| GbClock | 2 | 8 B | Wall-clock sampling |
+
+The two large arrays use 384 KiB before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the ROM and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
+
+The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Indirect I/O, echo RAM, DMA, banking, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and 8×8 objects, including pixel priority. It rejects the window and tall sprites.
+
+## Request and snapshot protocol
+
+The project has one continuous task, no I/O modules and a 500 ms watchdog. Ladder detects the first scan and calls BeginRun. StepScan accepts one outstanding request, then runs up to 16 blocks per scan. A request may span multiple scans. The scheduler stops at the frame boundary or a fault. A 1,024-scan request limit bounds programs that never yield. Neither bound proves a safe worst-case scan time.
+
+Only `GbCommand` is externally writable. The remaining exposed tags are read-only. A future client must be the sole writer.
+
+1. Wait for `GbReady = 1` and check `GbFault = 0`. For a new session send command 256 with all buttons released to initialize the guest.
+2. Pack a positive 23-bit sequence number in bits 8–30. Bits 0–7 select Right, Left, Up, Down, A, B, Select and Start. A set bit denotes a pressed button. Example commands 513 and 768 press Right for one update and release it.
+3. The PLC latches the command, clears `GbDone`, executes and echoes the complete command in `GbDone` on success. A duplicate completed command does nothing. Wait for completion or a fault before issuing another. No queue exists.
+4. Once the echo matches, read `GbMem` ranges and telemetry, then recheck `GbDone`. Discard a torn or stale snapshot. Never overlap writes with reads. After a timeout inspect the fault and request state before attempting recovery.
+
+| Readback | Interpretation |
+| --- | --- |
+| GbBlocks, GbScans | Blocks and continuous task scans used by this request |
+| GbFrameUs | Elapsed microseconds from command acceptance to yield, including intervening scans. Counter wraps every 2³⁰ µs |
+| GbPC | Next block address |
+| GbFaultPC | Last dispatched block on a fault |
+| GbFault | 0 healthy, 1 unknown PC, 2 indirect memory violation, 3 unsupported LCD wait, 4 stack bounds, 5 request budget exhausted |
+
+Faults latch until the next Run initialization. A failed block can partially update guest state. Never publish a faulted snapshot.
+
+## First controller test
+
+1. Use a disposable emulated L61 with v20 firmware and no physical I/O. Confirm the generated project opens, arrays have the expected sizes and all routines verify. Check the task watchdog and confirm controller fault counts remain unchanged.
+2. Start with Pulse. The first request should read `GbMem[65025] = 84` (object X) and `GbMem[49152] = 0` (heartbeat). After command 513 expect 85 and 1. After 768 expect 85 and 2. Repeat 768 and verify the counter holds.
+3. Repeat the fixed input trace against the external cartridge. Compare video RAM, working RAM, OAM, display registers and decoded pixels before timing. Keep transfer and draw latency separate.
+4. Record idle and active controller memory, the median and p95 of `GbFrameUs`, maximum task scan, faults and delivered frames per second. Establish a baseline before changing block size or dispatch. A stable 30 Hz viewer needs an end-to-end budget of roughly 33 ms per displayed frame.
+5. Only after controller validation, consider a dedicated physical lab test. Compare full snapshots with updates containing changed tiles, object rows and palette registers. A full 2-bit 160×144 display is 5,760 bytes. Avoid streaming the DINT memory image every frame.
+
+### Reference material
+
+[Pan Docs rendering](https://gbdev.io/pandocs/Rendering.html), [memory map](https://gbdev.io/pandocs/Memory_Map.html), [tile encoding](https://gbdev.io/pandocs/Tile_Data.html) and [joypad](https://gbdev.io/pandocs/Joypad_Input.html) describe the underlying hardware. The prototype models only the subset above.

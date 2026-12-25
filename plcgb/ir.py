@@ -82,3 +82,26 @@ class Branch:
             for action in self.no:
                 yield from action.st(pad + "    ", after_write)
         yield pad + "END_IF;"
+
+
+@dataclass
+class CopyOam:
+    """One bounded transfer. GbAddr and GbTmp are instruction-local scratch."""
+
+    page: object
+
+    def run(self, state):
+        start = value(self.page, state) * 256
+        ram = state["GbMem"]
+        ram[0xFE00:0xFEA0] = ram[start : start + 160]
+
+    def st(self, pad, after_write=None):
+        yield f"{pad}GbAddr := {self.page} * 256;"
+        yield f"{pad}GbTmp := 65024;"
+        yield f"{pad}WHILE GbTmp < 65184 DO"
+        yield f"{pad}    IF GbMem[GbTmp] <> GbMem[GbAddr] THEN"
+        yield from Store(mem("GbTmp"), mem("GbAddr")).st(pad + "        ", after_write)
+        yield f"{pad}    END_IF;"
+        yield f"{pad}    GbAddr := GbAddr + 1;"
+        yield f"{pad}    GbTmp := GbTmp + 1;"
+        yield f"{pad}END_WHILE;"

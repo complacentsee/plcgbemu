@@ -60,12 +60,24 @@ class DisplayTests(unittest.TestCase):
         m[0xFE03] = 32
         self.assertEqual(display.pixels(m)[:8], bytes([1, 0, 0, 0, 0, 0, 2, 2]))
 
-    def test_unsupported_window_and_tall_objects(self):
-        for control in (0xA1, 0x86):
-            m = bytearray(65536)
-            m[0xFF40] = control
-            with self.assertRaises(ValueError):
-                display.pixels(m)
+    def test_unsupported_window(self):
+        m = bytearray(65536)
+        m[0xFF40] = 0xA1
+        with self.assertRaises(ValueError):
+            display.pixels(m)
+
+    def test_tall_objects_even_tile_flip_and_clipping(self):
+        m = bytearray(65536)
+        m[0xFF40], m[0xFF48] = 0x86, 0xE4
+        m[0x8FE0], m[0x8FFF] = 0x80, 0x80
+        m[0xFE00:0xFE04] = bytes([16, 8, 255, 0])
+        frame = display.pixels(m)
+        self.assertEqual((frame[0], frame[15 * 160]), (1, 2))
+        m[0xFE03] = 0x60
+        frame = display.pixels(m)
+        self.assertEqual((frame[7], frame[15 * 160 + 7]), (2, 1))
+        m[0xFE00] = 1
+        self.assertEqual(display.pixels(m)[7], 1)
 
 
 class ViewerTests(unittest.TestCase):

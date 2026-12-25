@@ -2,6 +2,25 @@
 
 Run from the repository root. The default workflow tests the original Pulse diagnostic. Additional local checks use a separate reference emulator and an optional Logix file converter. Nothing here downloads a project to hardware.
 
+## Orbit
+
+Build both sprite sizes and run the same input sequence with PyBoy 2.9.1 installed. The comparator counts three VBlank entries during startup, removes the hook, then checks the parked PC, stack pointer, mutable memory including high RAM, and all pixels. The polling tests still align using the LCD wait loop.
+
+```sh
+python3 -m examples.orbit
+python3 -m examples.orbit --tall
+for rom in build/orbit.gb build/orbit-tall.gb
+do
+  python3 -m tools.compare --rom "$rom" --frames 1024 --buttons "01 05 04 06 02 0a 08 09 00 ff"
+done
+python3 -m tools.compat --emit build/orbit --keys RULD build/orbit.gb
+```
+
+Both variants matched all 1,024 updates. The regular Orbit image reached all 40 translated blocks with the four directions. The separate controller checks below used regular Orbit on an isolated, paced L61 emulator running v20.12.79. They have no physical controller timing data.
+
+- The generated project passed an offline ACD round trip and Studio 20.01 export comparison. Startup took 25 blocks over two scans. A trace of 24 right, down, left and up inputs per direction repeated twice matched 192 updates, including full checkpoints every 40 updates and at the end. Each update used 14 blocks in one scan. Median controller time was 554 µs and p95 was 637 µs.
+- A separate streaming session matched all 8,358 display bytes, PC, block and scan counts on 292 snapshots including startup, reset and two post-reset steps. Regular updates changed at most 15 display bytes and used a median of four CIP requests. Median local bridge round-trip time was 10.66 ms. The emulator reported zero major and minor faults.
+
 ## External test cartridge
 
 Use the **bricks** stage from the [GB Assembly Tutorial](https://github.com/gbdev/gb-asm-tutorial/tree/702fe91e997a1a1defd5d1ab0333f4cb300add85/unbricked/bricks). The [tutorial license](https://github.com/gbdev/gb-asm-tutorial#license) places the tutorial code under CC0. No upstream game files are committed here. The later audio and title-screen stages have different requirements.

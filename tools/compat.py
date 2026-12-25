@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from plcgb.buttons import add_inputs, inputs, masks
-from plcgb.decode import ENTER_BLANK, LEAVE_BLANK, discover
+from plcgb.decode import ENTER_BLANK, HALT, LEAVE_BLANK, discover
 from plcgb.display import pixels
 from plcgb.logix import project
 from plcgb.model import Machine
@@ -26,19 +26,22 @@ def screen(rom, keys, target=DEFAULT):
             sites=len(instructions),
             blocks=len(blocks),
             enter_waits=sum(i.op == ENTER_BLANK for i in instructions),
-            yields=sum(i.op == LEAVE_BLANK for i in instructions),
+            yields=sum(i.op in (LEAVE_BLANK, HALT) for i in instructions),
+            halts=sum(i.op == HALT for i in instructions),
+            hram_dma_calls=sum(i.dma_call for i in instructions),
             direct_io=sorted(
                 {
                     f"${i.arg:04X}"
                     for i in instructions
-                    if i.op in (0xEA, 0xFA, 0xE0, 0xF0) and 0xFF00 <= i.arg < 0xFF80
+                    if i.op in (0xEA, 0xFA, 0xE0, 0xF0)
+                    and (0xFF00 <= i.arg < 0xFF80 or i.arg == 0xFFFF)
                 }
             ),
             stage="translate",
         )
         machine = Machine(rom, target.schedule)
         if not report["yields"]:
-            raise ValueError("no reachable end-of-VBlank wait to publish a frame")
+            raise ValueError("no reachable end-of-VBlank wait or HALT to publish a frame")
         highest = 0
         for index, buttons in enumerate(bytes(1) + masks(keys)):
             report.update(stage="execute", update=index)

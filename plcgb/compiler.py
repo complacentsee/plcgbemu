@@ -1,7 +1,7 @@
 """Translate reachable instructions into DINT operations on the controller."""
 
 from . import decode as d
-from .ir import Branch, mem
+from .ir import Branch, CopyOam, mem
 from .ir import Expr as E
 from .ir import Store as S
 
@@ -16,6 +16,8 @@ SCALARS = [s for s in REGS if s] + [
     "GbKeys",
     "GbFault",
     "GbYield",
+    "GbIME",
+    "GbHalted",
 ]
 A, TMP, NZ, CY, PC, SP = "GbA", "GbTmp", "GbNZ", "GbCarry", "GbPC", "GbSP"
 # No instruction in this subset can inspect the H and N bits of F.
@@ -49,6 +51,21 @@ def bus(address, source=None, dest=A):
     """Memory reads and writes. Indirect accesses may only touch ordinary memory."""
     load = source is None
     if isinstance(address, int):
+        if 0xE000 <= address < 0xFE00:
+            address -= 0x2000
+        if address in (0xFFFF, 0xFF0F):
+            if load:
+                if address == 0xFF0F:
+                    raise d.Unsupported("interrupt flag polling needs cycle timing")
+                return [S(dest, mem(address))]
+            # Accept VBlank enable and explicit IF clears only.
+            limit = 2 if address == 0xFFFF else 1
+            return [Branch(E("<", source, limit), [S(mem(address), source)], [S("GbFault", 6)])]
+        if address == 0xFF46 and not load:
+            valid = E(
+                "OR", E("<", source, 0xA0), E("AND", E(">", source, 0xBF), E("<", source, 0xE0))
+            )
+            return [Branch(valid, [S(mem(address), source), CopyOam(source)], [S("GbFault", 7)])]
         if address == 0xFF00:
             # Active-low joypad rows. Low nibble is the direction pad.
             select = mem(address)
@@ -86,7 +103,11 @@ def bus(address, source=None, dest=A):
         E("OR", within(0xFE00, 0xFEA0), within(0xFF80, 0xFFFF)),
     )
     store = S(dest, mem(addr)) if load else S(mem(addr), source)
-    return [S(addr, address), Branch(allowed, [store], [S("GbFault", 2)])]
+    return [
+        S(addr, address),
+        Branch(within(0xE000, 0xFE00), [S(addr, E("-", addr, 0x2000))], []),
+        Branch(allowed, [store], [S("GbFault", 2)]),
+    ]
 
 
 PAIRS = ("BC", "DE", "HL")
@@ -106,6 +127,36 @@ def pop(actions):
     return [Branch(E(">", SP, 0xFFFC), [S("GbFault", 4)], [*actions, S(SP, E("+", SP, 2))])]
 
 
+def halt(ins):
+    end = ins.end
+    # The only interrupt edge in this profile is between two requests.
+    # No event can arrive during the instruction after EI.
+    ready = E("AND", E("=", "GbIME", 1), E("=", mem(0xFFFF), 1))
+    sleep = [S("GbHalted", 1), S("GbYield", 1), S(PC, ins.pc)]
+    wake = push(
+        end & 255, end >> 8, [S("GbHalted", 0), S("GbIME", 0), S(mem(0xFF0F), 0), S(PC, d.VBLANK)]
+    )
+    return [
+        Branch(
+            E("=", mask(mem(0xFF40), 128), 0),
+            [S("GbFault", 3)],
+            [Branch(ready, [Branch(E("=", "GbHalted", 0), sleep, wake)], [S("GbFault", 6)])],
+        )
+    ]
+
+
+def dma_return(arg, end):
+    # Check the installed code after PUSH in case the stack overlaps it.
+    def matches(start, stop):
+        if stop == start + 1:
+            return E("=", mem(arg + start), d.DMA_STUB[start])
+        mid = (start + stop) // 2
+        return E("AND", matches(start, mid), matches(mid, stop))
+
+    finish = [*bus(0xFF46, A), S(A, 0), S(NZ, 0), S(SP, E("+", SP, 2)), S(PC, end)]
+    return [Branch(matches(0, len(d.DMA_STUB)), finish, [S("GbFault", 7)])]
+
+
 def transfer(ins):
     op, arg, end = ins.op, ins.arg, ins.end
     if op in (d.ENTER_BLANK, d.LEAVE_BLANK):
@@ -119,13 +170,17 @@ def transfer(ins):
             S("GbYield", leave),
             S(PC, end),
         ]
+    if op == d.HALT:
+        return halt(ins)
     if op in d.CALLS:
-        taken = push(end & 255, end >> 8, [S(PC, arg)])
+        after = dma_return(arg, end) if ins.dma_call else [S(PC, arg)]
+        taken = push(end & 255, end >> 8, after)
     elif op in d.RET:
-        taken = pop([S(PC, E("+", mem(SP), E("*", mem(E("+", SP, 1)), 256)))])
+        resume = S(PC, E("+", mem(SP), E("*", mem(E("+", SP, 1)), 256)))
+        taken = pop([S("GbIME", 1), resume] if op == d.RETI else [resume])
     else:
         taken = [S(PC, arg)]
-    if op in (0xC9, 0xC3, 0x18, d.CALL):
+    if op in (d.RETI, 0xC9, 0xC3, 0x18, d.CALL):
         return taken
     cc = (op >> 3) & 3
     test = [E("<>", NZ, 0), E("=", NZ, 0), E("=", CY, 0), E("<>", CY, 0)][cc]
@@ -136,7 +191,9 @@ def lower(ins):
     op, arg = ins.op, ins.arg
     if op in d.ENDS:
         return transfer(ins)
-    if op in (0, 0xF3):  # NOP and DI. Interrupts remain disabled in this profile.
+    if op in (0xF3, 0xFB):
+        return [S("GbIME", int(op == 0xFB))]
+    if op == 0:
         return []
     if op == 0x31:
         if not 0xFF80 <= arg <= 0xFFFE:

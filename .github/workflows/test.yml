@@ -16,6 +16,10 @@ jobs:
       - run: python -m plcgb build
       - run: 'python -m pip install --only-binary=:all: pyboy==2.9.1'
       - run: python -m tools.compare --frames 300
+      - run: python -m examples.orbit && python -m examples.orbit --tall
+      - run: python -m tools.compare --frames 300 --rom build/orbit.gb --keys RULD
+      - run: python -m tools.compare --frames 300 --rom build/orbit-tall.gb --keys RULD
+      - run: python -m tools.compat --emit build/orbit --keys RULD build/orbit.gb
       - run: python -m tools.compare_alu
       - run: python -m tools.compare_cb
       - run: python -m tools.compat --emit build/candidates --buttons "01 10 22 00 80"

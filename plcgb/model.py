@@ -34,7 +34,7 @@ class Machine:
         self.visited = set()
 
     def frame(self, keys=0):
-        """Run until the guest's next falling VBlank wait. First call initializes."""
+        """Run until the guest's next frame boundary. First call initializes."""
         s = self.state
         if not 0 <= keys <= 255:
             raise ValueError("expected an 8-bit joypad mask")

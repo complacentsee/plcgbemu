@@ -8,12 +8,16 @@ MAX_BLOCK = 12
 MAX_INSNS = 1024
 # Pseudo-ops replace exact, side-effect-free LY polling loops.
 ENTER_BLANK, LEAVE_BLANK = 0x10000, 0x10001
+HALT, RETI, VBLANK = 0x76, 0xD9, 0x40
+# An HRAM subroutine is only eligible if the runtime bytes match this
+# LDH [DMA],A / LD A,40 / DEC A / JR NZ,-3 / RET sequence.
+DMA_STUB = bytes.fromhex("e0 46 3e 28 3d 20 fd c9")
 JP = {0xC3, 0xC2, 0xCA, 0xD2, 0xDA}
 JR = {0x18, 0x20, 0x28, 0x30, 0x38}
-RET = {0xC9, 0xC0, 0xC8, 0xD0, 0xD8}
+RET = {RETI, 0xC9, 0xC0, 0xC8, 0xD0, 0xD8}
 CALL = 0xCD
 CALLS = {CALL, 0xC4, 0xCC, 0xD4, 0xDC}
-ENDS = JP | JR | RET | CALLS | {ENTER_BLANK, LEAVE_BLANK}
+ENDS = JP | JR | RET | CALLS | {ENTER_BLANK, LEAVE_BLANK, HALT}
 PUSH = {0xC5, 0xD5, 0xE5}
 POP = {0xC1, 0xD1, 0xE1}
 PAIR_INDIRECT = {0x02, 0x0A, 0x12, 0x1A, 0x22, 0x2A, 0x32, 0x3A}
@@ -23,7 +27,7 @@ ROTATE_A = {0x07, 0x0F, 0x17, 0x1F}
 ALU_REG = range(0x80, 0xC0)
 ALU_IMM = range(0xC6, 0x100, 8)
 SIZES = {
-    1: {0, 0x09, 0x19, 0x29, 0x39, 0x2F, 0x37, 0x3F, 0xF3}
+    1: {0, 0x09, 0x19, 0x29, 0x39, 0x2F, 0x37, 0x3F, 0xF3, 0xFB, HALT}
     | PUSH
     | POP
     | PAIR_INDIRECT
@@ -69,16 +73,22 @@ class Instruction:
     def end(self):
         return self.pc + self.size
 
+    @property
+    def dma_call(self):
+        return self.op in CALLS and 0xFF80 <= self.arg <= 0xFFFF - len(DMA_STUB)
+
     def successors(self):
-        if self.op in JP | JR | CALLS:
+        if self.op == HALT:
+            yield VBLANK
+        elif self.op in JP | JR | CALLS and not self.dma_call:
             yield self.arg
-        if self.op not in (0xC3, 0x18, 0xC9):
+        if self.op not in (0xC3, 0x18, 0xC9, RETI):
             # Include CALL continuations, and the not-taken arm of a RET cc.
             yield self.end
 
 
 def decode(rom, pc):
-    if not ENTRY <= pc < len(rom):
+    if not (ENTRY <= pc < len(rom) or VBLANK <= pc < VBLANK + 8):
         raise Unsupported(f"control flow outside cartridge program: ${pc:04X}")
     # Assemble the idiom from decoded instructions so absolute and short
     # addressing, and JP/JR back edges, use exactly the same checks.
@@ -127,6 +137,13 @@ def discover(rom):
         if pc in instructions:
             continue
         ins = decode(rom, pc)
+        if ins.op == HALT:
+            # The next request resumes at HALT without replaying its prefix.
+            leaders.add(pc)
+            if not any(rom[VBLANK : VBLANK + 8]):
+                raise Unsupported(f"HALT $76 at ${pc:04X} needs a VBlank handler")
+        if pc < ENTRY and ins.end > VBLANK + 8:
+            raise Unsupported("instruction crosses the VBlank vector")
         span = range(pc, ins.end)
         if occupied.intersection(span):
             raise Unsupported(f"overlapping instructions near ${pc:04X}")
@@ -138,6 +155,11 @@ def discover(rom):
             queue.append(successor)
             if ins.op in ENDS:
                 leaders.add(successor)
+    operations = {ins.op for ins in instructions.values()}
+    if HALT in operations and LEAVE_BLANK in operations:
+        raise Unsupported("cannot mix HALT and end-of-VBlank polling boundaries")
+    if HALT not in operations and operations.intersection({0xFB, RETI}):
+        raise Unsupported("interrupts require a reachable HALT boundary")
     blocks, block = {}, []
     for pc, ins in sorted(instructions.items()):
         if pc in leaders or len(block) == MAX_BLOCK:

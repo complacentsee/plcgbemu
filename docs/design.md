@@ -32,15 +32,27 @@ flowchart TD
 
 The [instruction encoding](https://github.com/gbdev/pandocs/blob/master/src/CPU_Instruction_Set.md) supplies the operation and operand fields. All eight accumulator operations accept registers, memory at HL and immediate bytes. INC and DEC work on all eight byte operands. Indirect memory operands use the same address guards as loads and stores. The translator never selects rules by a game title, ROM hash or instruction address. The checker reports the first unsupported reachable site or sampled failure. It cannot guarantee that other button sequences will work.
 
-The decoder accepts 220 unprefixed opcodes plus all 256 CB encodings. The latter include rotates, shifts, swap, bit tests, reset and set for all registers and guarded HL operands. Conditional calls share the return-address checks used by ordinary calls. BC, DE and HL can be pushed and popped. Loading SP accepts only high RAM addresses from $FF80 through $FFFE. AF stack operations and DAA remain unsupported because they need additional flag state. DI is inert in this interrupt-free profile. EI, HALT and interrupt-driven games remain unsupported.
+The decoder accepts 223 unprefixed opcodes plus all 256 CB encodings. The latter include rotates, shifts, swap, bit tests, reset and set for all registers and guarded HL operands. Conditional calls share the return-address checks used by ordinary calls. BC, DE and HL can be pushed and popped. Loading SP accepts only high RAM addresses from $FF80 through $FFFE. AF stack operations and DAA remain unsupported because they need additional flag state. The second frame mode supports DI, EI, HALT and RETI under the conditions below.
 
 The compatibility report distinguishes statically reachable blocks from those entered by the model under a specific input sequence. Full block coverage can still miss branch outcomes, invalid indirect addresses and timing-sensitive behavior.
 
-### Timing shortcut
+### Polling frames
 
 The target waits for LCD scanline 144 with `LD A,[LY]`, `CP 144`, then a carry-conditioned jump back to the same load. The compiler accepts absolute or high-memory loads and either JP or JR carry conditions. The comparison must be against 144 and the jump must target the load exactly. It synthesizes the successful comparison at line 144 on entry or line 0 on exit. Leaving VBlank publishes a snapshot. A disabled LCD at either wait faults in this profile.
 
 This removes the cost of busy waiting. It cannot preserve sub-frame effects or interrupt timing. Any other direct LY read is rejected. The model tracks the zero predicate and carry. The supported instruction set cannot read the N or H flags. There is no guest clock, timer interrupt or automatic 59.7 Hz scheduler.
+
+### Interrupt frames
+
+A second mode supports programs that wait in HALT with the LCD on, interrupts enabled and only VBlank selected. The decoder follows both the handler at `$0040` and the instruction after HALT. The eight-byte vector can contain a short handler or jump into ordinary cartridge code. Each HALT starts a separate block, so waking cannot repeat earlier instructions. The first visit publishes a snapshot with the PC parked at HALT. The next command supplies one VBlank event, pushes the continuation into high RAM, clears IME and the VBlank request, then enters the handler. RETI restores the PC and enables interrupts.
+
+The translator accepts direct IE reads and writes of 0 or 1, plus writes of zero to IF. It rejects IF polling and mixed HALT and end-of-VBlank polling boundaries. Startup can still poll for entry into VBlank. The only interrupt edge occurs after reaching HALT, so EI's one-instruction delay is implicit. Code that depends on [interrupt timing](https://gbdev.io/pandocs/Interrupts.html), the HALT bug, nested interrupts or events during active execution is outside this profile.
+
+### Sprite transfers
+
+A direct write to `$FF46` copies 160 bytes from the selected page into object RAM. Supported pages are `$00–$9F` and `$C0–$DF`. The model treats the transfer as atomic. The controller compares each byte before writing it and logs only changes in the display packet. Unchanged objects cost no packet entries. Transfers with more changes than the packet can hold use the existing full refresh.
+
+The Game Boy has [bus restrictions during OAM DMA](https://gbdev.io/pandocs/OAM_DMA_Transfer.html). For games that install a transfer routine in high RAM, the translator accepts a CALL to a complete copy of `E0 46 3E 28 3D 20 FD C9` with the source page in A. It verifies these bytes after pushing the return address, on every taken call. The operation models the transfer, final countdown flags and return. It cannot model bus contention or arbitrary executable RAM.
 
 ### Memory budget
 
@@ -53,7 +65,7 @@ This removes the cost of busy waiting. It cannot preserve sub-frame effects or i
 
 The two large arrays use 384 KiB before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the ROM and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
 
-The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Indirect I/O, echo RAM, DMA, banking, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and 8×8 objects, including pixel priority. It rejects the window and tall sprites.
+The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Direct and indirect accesses to echo RAM at `$E000–$FDFF` use the corresponding working RAM bytes at `$C000–$DDFF`. Indirect I/O, banking, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and [8×8 or 8×16 objects](https://gbdev.io/pandocs/OAM.html), including pixel priority. It rejects the window.
 
 ## Target profiles
 
@@ -80,7 +92,7 @@ Only `GbCommand` is externally writable. The remaining exposed tags are read-onl
 | GbFrameUs | Elapsed microseconds from command acceptance to yield, including intervening scans. Counter wraps every 2³⁰ µs |
 | GbPC | Next block address |
 | GbFaultPC | Last dispatched block on a fault |
-| GbFault | 0 healthy, 1 unknown PC, 2 indirect memory violation, 3 unsupported LCD wait, 4 stack bounds, 5 request budget exhausted |
+| GbFault | 0 healthy, 1 unknown PC, 2 indirect memory violation, 3 unsupported LCD wait, 4 stack bounds, 5 request budget exhausted, 6 unsupported interrupt state, 7 unsupported DMA page or HRAM routine |
 
 Faults latch until the next Run initialization. A failed block can partially update guest state. Never publish a faulted snapshot.
 

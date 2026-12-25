@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from pyboy import PyBoy
 
 from plcgb.buttons import NAMES, add_inputs, inputs
-from plcgb.decode import LEAVE_BLANK, discover
+from plcgb.decode import HALT, LEAVE_BLANK, VBLANK, discover
 from plcgb.display import pixels
 from plcgb.model import Machine
 from plcgb.probe import pulse
@@ -15,13 +15,40 @@ from plcgb.target import DEFAULT, load
 
 
 def synchronize(ref, machine, rom):
-    """Observe entry into each LY exit loop, counting repeated polls once."""
-    waits = {
-        ins.pc: ins.end
-        for block in discover(rom).values()
-        for ins in block
-        if ins.op == LEAVE_BLANK
-    }
+    """Observe each HALT or LY exit loop, counting repeated polls once."""
+    instructions = [ins for block in discover(rom).values() for ins in block]
+    waits = {ins.pc: ins.end for ins in instructions if ins.op == LEAVE_BLANK}
+    halts = {ins.pc for ins in instructions if ins.op == HALT}
+    if halts:
+        # A breakpoint on HALT interferes with PyBoy sleeping. Count actual
+        # interrupt entries instead and check the parked PC after each tick.
+        count = 0
+
+        def on_interrupt(_):
+            nonlocal count
+            count += 1
+
+        machine.frame()
+        ref.hook_register(0, VBLANK, on_interrupt, None)
+        try:
+            for tick in range(1, 121):
+                before = count
+                ref.tick(1, True)
+                if not count:
+                    continue
+                if count != before + 1:
+                    raise ValueError("expected one VBlank per reference tick")
+                previous = pixels(machine.mem)
+                machine.frame()
+                if machine.state["GbPC"] != ref.register_file.PC:
+                    raise AssertionError("reference did not return to the expected HALT")
+                if count < 3:
+                    continue
+                print(f"Aligned interrupt entry in {tick} reference ticks")
+                return previous
+        finally:
+            ref.hook_deregister(0, VBLANK)
+        raise ValueError("fewer than three VBlank interrupts within 120 reference ticks")
     if not waits:
         raise ValueError("no frame boundary in the cartridge")
     visits = []
@@ -114,6 +141,11 @@ def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
                 ref.tick(1, True)
                 machine.frame(keys)
                 counts.append(machine.blocks)
+            if machine.state["GbHalted"]:
+                if machine.state["GbPC"] != ref.register_file.PC:
+                    raise AssertionError(f"update {i}: reference HALT mismatch")
+                if machine.state["GbSP"] != ref.register_file.SP:
+                    raise AssertionError(f"update {i}: interrupt stack mismatch")
             for a, b in [
                 (0x8000, 0xA000),
                 (0xC000, 0xE000),
@@ -121,6 +153,7 @@ def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
                 (0xFF40, 0xFF41),
                 (0xFF42, 0xFF44),
                 (0xFF47, 0xFF4A),
+                (0xFF80, 0x10000),
             ]:
                 expected = bytes(ref.memory[a:b])
                 got = machine.mem[a:b]

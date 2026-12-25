@@ -1,12 +1,16 @@
 """Original logo-free DMG test cartridge. No boot ROM or assembler needed."""
 
 
-def cartridge(program):
+def cartridge(program, *, title=b"PLCPULSE", vblank=None):
     if not 1 <= len(program) <= 32768 - 0x150:
         raise ValueError("invalid program length")
     image = bytearray(32768)
     image[0x100:0x103] = bytes.fromhex("c3 50 01")  # JP 0150
-    image[0x134:0x13C] = b"PLCPULSE"
+    if not 1 <= len(title) <= 15:
+        raise ValueError("expected a title of 1–15 bytes")
+    image[0x134 : 0x134 + len(title)] = title
+    if vblank is not None:
+        image[0x40:0x43] = b"\xc3" + vblank.to_bytes(2, "little")
     image[0x150 : 0x150 + len(program)] = program
     image[0x14D] = (-sum(image[0x134:0x14D]) - 25) & 255
     image[0x14E:0x150] = (sum(image) & 65535).to_bytes(2, "big")

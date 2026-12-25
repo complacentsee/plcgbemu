@@ -38,19 +38,23 @@ def pixels(ram):
     lcd = ram[0xFF40]
     if not lcd & 128:
         return bytes(WIDTH * HEIGHT)
-    if lcd & 0x24:
-        raise ValueError("window and tall sprites are outside the snapshot profile")
+    if lcd & 0x20:
+        raise ValueError("window is outside the snapshot profile")
     bg, plane = background(
         bytes(ram[0x8000:0xA000]), lcd & 0x19, ram[0xFF42], ram[0xFF43], ram[0xFF47]
     )
     if not lcd & 2:
         return plane
+    height = 16 if lcd & 4 else 8
     out = bytearray(plane)
     for y in range(HEIGHT):
-        visible = [i for i in range(0xFE00, 0xFEA0, 4) if 0 <= y + 16 - ram[i] < 8][:10]
+        visible = [i for i in range(0xFE00, 0xFEA0, 4) if 0 <= y + 16 - ram[i] < height][:10]
         claimed = set()
         for i in sorted(visible, key=lambda i: ram[i + 1]):
             sy, sx, tile, flags = ram[i : i + 4]
+            if height == 16:
+                # The following 16 rows span an even/odd pair of adjacent tiles.
+                tile &= 0xFE
             dy = y + 16 - sy
             for x in range(max(0, sx - 8), min(sx, WIDTH)):
                 if x in claimed:
@@ -60,7 +64,7 @@ def pixels(ram):
                     ram,
                     0x8000 + tile * 16,
                     7 - dx if flags & 32 else dx,
-                    7 - dy if flags & 64 else dy,
+                    height - 1 - dy if flags & 64 else dy,
                 )
                 if index:
                     claimed.add(x)

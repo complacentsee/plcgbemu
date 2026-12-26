@@ -126,7 +126,9 @@ In the static timer profile, the first wait defines the frame origin. TAC writes
 
 ### Banked cartridges
 
-The [MBC1](https://gbdev.io/pandocs/MBC1.html) profile accepts 64 KiB images with type 1, size 1 and no cartridge RAM. Code in the fixed bank can write 0–3 to `$2000–$3FFF`. Values 0 and 1 select bank 1. The decoder checks each fixed-bank transfer into `$4000–$7FFF` in all three possible banks. A missing or unsupported routine in any candidate can reject an image even when the game never selects that bank. Instructions cannot straddle a bank boundary.
+The [MBC1](https://gbdev.io/pandocs/MBC1.html) profile accepts 64 KiB images with type 1, size 1 and no cartridge RAM. The static compiler accepts writes of 0–3 from fixed-bank code to `$2000–$3FFF`. Values 0 and 1 select bank 1. The decoder checks each fixed-bank transfer into `$4000–$7FFF` in all three possible banks. A missing or unsupported routine in any candidate can reject an image even when the game never selects that bank. Static instructions cannot straddle a bank boundary.
+
+The clocked runtime also supports this layout. A write to `$2000–$3FFF` takes effect on the next access, even when code executes from the switched bank. A zero five-bit bank register selects one before masking to the two connected bank lines. The fixed bank always maps to bank zero. ROM-AOT indexes a physical entry for each byte and uses ordinary byte fetches when an operand could cross either window boundary. Stack reads, data loads and DMA use the same mapping. The high RAM polling shortcut only inspects code in the fixed bank.
 
 The guest PC and return addresses stay logical. The controller adds `GbOffset` only for dispatch and reads in the selected ROM window, including DMA. This avoids a 16 KiB copy per switch. `GbMem` retains the initial lower 32 KiB image. The banked project exposes the complete `GbRom` as read-only for the client's pre-command image comparison. The Python bridge passes `-mbc1` to the Go stream client for these images. Rebuild that client before using banked projects.
 

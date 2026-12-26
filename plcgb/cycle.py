@@ -350,6 +350,32 @@ def read_port(offset):
     ]
 
 
+def bank_read(address, dest):
+    # Logical addresses and return PCs stay unchanged. Translate each
+    # byte separately, including operands that straddle the fixed bank.
+    physical = E("+", address, "GbOffset")
+    return Branch(rt.within(address, 0x4000, 0x8000), [S(dest, E("table", physical, "GbRom"))], [])
+
+
+def bank_port(offset):
+    return [bank_read(rt.ADDR, DATA), *read_port(offset)]
+
+
+def select_rom():
+    # MBC1 maps a zero low-five-bit register to one before the missing
+    # address lines are masked. On a four-bank part, 04 selects bank 0.
+    return [
+        Branch(
+            rt.within(WRITE, 0x2000, 0x4000),
+            [
+                S("GbOffset", E("*", E("-", mask(DATA, 3), 1), 16384)),
+                Branch(eq(mask(DATA, 31), 0), [S("GbOffset", 0)], []),
+            ],
+            [],
+        )
+    ]
+
+
 def lcd_store():
     restart = [
         S(DOT, 0),
@@ -378,7 +404,7 @@ def lcd_store():
     ]
 
 
-def write_bus():
+def write_bus(banked=False):
     regular = either(
         rt.within(WRITE, 0x8000, 0xA000),
         either(rt.within(WRITE, 0xC000, 0xFEA0), E(">", WRITE, 0xFEFF)),
@@ -410,7 +436,9 @@ def write_bus():
                 Branch(locked(WRITE, True), [], [S(mem(WRITE), DATA)]),
                 Branch(rt.within(WRITE, 0xFF40, 0xFF46), stat_edge(), []),
             ],
-            [
+            select_rom()
+            if banked
+            else [
                 Branch(
                     both(E("<", WRITE, 0x2000), ne(mem(0x147), 0)),
                     [bit("GbRam", eq(mask(DATA, 15), 10))],
@@ -431,7 +459,9 @@ def write_bus():
     ]
 
 
-def dma_clock():
+def dma_clock(banked=False):
+    source = E("+", "GbOrigin", E("-", 159, "GbDma"))
+    target = mem(E("-", 0xFE9F, "GbDma"))
     # One startup cycle followed by 160 byte transfers.
     return [
         Branch(
@@ -444,10 +474,8 @@ def dma_clock():
                     [
                         S("GbOrigin", E("*", mem(0xFF46), 256)),
                         Branch(E(">", "GbOrigin", 0xDFFF), [inc("GbOrigin", -8192)], []),
-                        S(
-                            mem(E("-", 0xFE9F, "GbDma")),
-                            mem(E("+", "GbOrigin", E("-", 159, "GbDma"))),
-                        ),
+                        S(target, mem(source)),
+                        *([bank_read(source, target)] if banked else []),
                     ],
                     [],
                 ),
@@ -457,7 +485,7 @@ def dma_clock():
     ]
 
 
-def operation(op):
+def operation(op, port):
     if op == 0xFB:
         return [S("GbEnable", 1)]
     if op == 0xF3:
@@ -465,7 +493,7 @@ def operation(op):
     if op == d.HALT:
         return [Branch(both(ne(PENDING, 0), eq("GbIME", 0)), [S("GbBug", 1)], [S("GbHalted", 1)])]
     if op == 0xCB:
-        return rt.prefix(port=read_port, charge=False)
+        return rt.prefix(port=port, charge=False)
     if op == 0x08:
         # The low byte was written on the penultimate cycle.
         return rt.access(mask(E("+", WORD, 1), 65535), high(SP))
@@ -489,13 +517,13 @@ def operation(op):
         ]
     if op in d.JR:
         return rt.control(op, polling=False)
-    return rt.opcode(op, rt.SIZES[op], port=read_port)
+    return rt.opcode(op, rt.SIZES[op], port=port)
 
 
-def dispatch():
+def dispatch(port):
     groups = {}
     for op in sorted(rt.SIZES):
-        groups.setdefault(op & 240, {})[op] = operation(op)
+        groups.setdefault(op & 240, {})[op] = operation(op, port)
     return rt.Case(mask(OP, 240), {k: [rt.Case(OP, v)] for k, v in groups.items()})
 
 
@@ -515,12 +543,14 @@ def tables(rom, rom_aot):
     if rom_aot:
         # Prelink every PC, including overlapping targets. Low 16 bits
         # hold operands. The upper half holds opcode, size and latency.
-        entries = [0] * 16384
+        entries = [0] * (len(rom) // 2)
         plans = {}
         for pc, op in enumerate(rom):
             end = pc + rt.SIZES.get(op, 1)
             word = descriptor(op) + int.from_bytes(rom[pc + 1 : end], "little")
             idx = plans.setdefault(word, len(plans))
+            if idx >= 32768:
+                raise d.Unsupported("clocked ROM-AOT exceeds 32768 distinct plans")
             entries[pc // 2] |= idx << (16 * (pc % 2))
         data.update(GbEntry=entries, GbPlan=list(plans))
     return data
@@ -559,7 +589,7 @@ def stack_plan():
     ], [int(op in arms) for op in range(256)]
 
 
-def stack_bus():
+def stack_bus(port):
     # Use the ordinary mapped bus, including wrapping, echo RAM, DIV and DMA.
     pos = E("-", WAIT, 4)
     return [
@@ -572,7 +602,7 @@ def stack_bus():
                 Branch(
                     rt.within("GbFetch", 1, 9),
                     [
-                        *rt.access(SP, dest=DATA, port=read_port),
+                        *rt.access(SP, dest=DATA, port=port),
                         S(SP, mask(E("+", SP, 1), 65535)),
                         Branch(
                             eq("GbFetch", 8),
@@ -595,12 +625,13 @@ def push_byte(remaining):
     ]
 
 
-def fetch_byte(dest, n):
+def fetch_byte(dest, n, banked):
     address = mask(E("+", PC, n), 65535)
     return [
         S(rt.ADDR, address),
         Branch(rt.within(rt.ADDR, 0xE000, 0xFE00), [inc(rt.ADDR, -8192)], []),
         S(dest, mem(rt.ADDR)),
+        *([bank_read(rt.ADDR, dest)] if banked else []),
         Branch(
             both(
                 rt.within(rt.ADDR, 0xFE00, 0xFEA0),
@@ -612,18 +643,28 @@ def fetch_byte(dest, n):
     ]
 
 
-def fetch(rom_aot):
+def fetch(rom_aot, banked):
     # Address translation for executable echo RAM is handled on each read.
     raw = [
-        *fetch_byte(OP, 0),
+        *fetch_byte(OP, 0, banked),
         S("GbCost", E("table", OP, "GbTiming")),
-        *fetch_byte(LO, 1),
-        *fetch_byte(WORD, 2),
+        *fetch_byte(LO, 1, banked),
+        *fetch_byte(WORD, 2, banked),
         S(WORD, E("+", LO, E("*", WORD, 256))),
         Branch(eq("GbBug", 1), [S(WORD, E("+", OP, E("*", LO, 256))), S(LO, OP)], []),
     ]
     if rom_aot:
-        index = E("/", mask(PC, 32766), 2)
+        eligible = both(E("<", PC, 32766), eq("GbBug", 0))
+        setup = []
+        if banked:
+            # A plan includes its operands. Re-read a possible split
+            # instruction at either edge of the switchable window.
+            eligible = both(eligible, either(E("<", PC, 16382), E(">", PC, 16383)))
+            setup = [
+                S("GbDispatch", PC),
+                Branch(E(">", PC, 16383), [inc("GbDispatch", "GbOffset")], []),
+            ]
+        index = E("/", mask("GbDispatch" if banked else PC, 65534 if banked else 32766), 2)
         lookup = [
             S("GbCost", E("table", index, "GbEntry")),
             Branch(
@@ -634,7 +675,7 @@ def fetch(rom_aot):
             S(WORD, mask("GbCost", 65535)),
             S(LO, mask(WORD)),
         ]
-        raw = [Branch(both(E("<", PC, 32766), eq("GbBug", 0)), lookup, raw)]
+        raw = [Branch(eligible, setup + lookup, raw)]
     return [
         *raw,
         S("GbCost", E("/", mask("GbCost", 0x7F000000), 16777216)),
@@ -670,25 +711,25 @@ def enter_irq():
     ]
 
 
-def boundary(rom_aot):
+def boundary(rom_aot, banked):
     return [
         Branch(ne(PENDING, 0), [S("GbHalted", 0)], []),
         Branch(
             both(ne(PENDING, 0), eq("GbIME", 1)),
             [S("GbIME", 0), S("GbEnable", 0), S("GbBug", 0), S(STALL, 20), S("GbStackWord", PC)],
-            [Branch(eq("GbHalted", 0), fetch(rom_aot), [])],
+            [Branch(eq("GbHalted", 0), fetch(rom_aot, banked), [])],
         ),
     ]
 
 
-def retire():
+def retire(port):
     return [
         Branch(eq("GbEnable", 1), [S("GbIME", 1), S("GbEnable", 0)], []),
-        dispatch(),
+        dispatch(port),
     ]
 
 
-def idle_stride():
+def idle_stride(banked=False):
     """Cross one visible row only when the guest cannot observe its interior.
 
     Start and end late in HBlank, past the longest modeled sprite penalty.
@@ -718,7 +759,7 @@ def idle_stride():
         Branch(eq(mem("GbIdleAddr"), 0), [duration], []),
     ]
     check_loop = Branch(
-        both(eq(OP, 0x28), E("<", PC, 32764)),
+        both(eq(OP, 0x28), E("<", PC, 16380 if banked else 32764)),
         [Branch(both(flags, poll), check_byte, [])],
         [],
     )
@@ -845,8 +886,9 @@ def instruction_stride():
     return [Branch(eq(busy, 0), [choose], [])]
 
 
-@lru_cache(maxsize=4)
-def step(rom_aot=False, skip_idle=False):
+@lru_cache(maxsize=8)
+def step(rom_aot=False, skip_idle=False, banked=False):
+    port = bank_port if banked else read_port
     # Sample the divider before checking IF. DMA and LCD changes then
     # precede this cycle's data access. WAIT survives a VBlank yield.
     prelude = [
@@ -857,10 +899,10 @@ def step(rom_aot=False, skip_idle=False):
     ]
     tick = [
         *timer_clock(),
-        Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot), []),
+        Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot, banked), []),
         *(instruction_stride() if skip_idle else []),
         *lcd_clock("GbStride" if skip_idle else 4),
-        *dma_clock(),
+        *dma_clock(banked),
         Branch(
             ne(STALL, 0),
             enter_irq(),
@@ -868,17 +910,17 @@ def step(rom_aot=False, skip_idle=False):
                 Branch(
                     ne(WAIT, 0),
                     [
-                        Branch(ne("GbStack", 0), stack_bus(), []),
+                        Branch(ne("GbStack", 0), stack_bus(port), []),
                         Branch(both(eq(OP, 8), eq(WAIT, 8)), rt.access(WORD, mask(SP)), []),
                         inc(WAIT, -4),
-                        Branch(eq(WAIT, 0), retire(), []),
+                        Branch(eq(WAIT, 0), retire(port), []),
                     ],
                     [],
                 )
             ],
         ),
-        Branch(ne(WRITE, 0), write_bus(), []),
+        Branch(ne(WRITE, 0), write_bus(banked), []),
     ]
     if skip_idle:
-        return [*prelude, *idle_stride(), Branch(eq("GbStride", 4), tick, idle_row())]
+        return [*prelude, *idle_stride(banked), Branch(eq("GbStride", 4), tick, idle_row())]
     return prelude + tick

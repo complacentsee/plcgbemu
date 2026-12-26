@@ -39,6 +39,8 @@ python3 -m plcgb play --runtime --clocked --skip-idle --rom-aot --rom /path/to/c
 python3 -m plcgb build --runtime --clocked --skip-idle --rom-aot --buffered --rom /path/to/cartridge.gb
 ```
 
+The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command.
+
 For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
 
 ```sh
@@ -187,4 +189,4 @@ Compatibility checks, traces and PyBoy comparisons share the same input notation
 
 The supported DMG profiles cover 32 KiB ROM-only, 32 KiB MBC1 with 8 KiB session RAM in runtime mode, and a [64 KiB MBC1 subset](docs/design.md#banked-cartridges). Frames use LCD polling or HALT with VBlank and an optional timer. The viewer supports a scrolling background, a window and 8×8 or 8×16 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The v19 and L62 profiles have offline coverage only.
 
-The project omits audio, cartridge RAM, interrupts during active execution, cycle timing and a full pixel processor. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.
+The project omits audio, persistent saves and a full pixel processor. Use the clocked runtime for active interrupts and machine-cycle timing. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.

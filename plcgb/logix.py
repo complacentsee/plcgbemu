@@ -217,7 +217,7 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=False, skip_idle=False):
+def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=False, skip_idle=False, banked=False):
     record = pages.record if buffered else record_video
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
@@ -255,7 +255,7 @@ def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=Fals
         yield f"{pad}GbFaultPC := GbPC;"
     yield f"{pad}GbBatch := GbBatch + 1;"
     actions = (
-        cycle.step(bool(image), skip_idle) if clocked else image.step() if image else engine.step()
+        cycle.step(bool(image), skip_idle, banked) if clocked else image.step() if image else engine.step()
     )
     for action in actions:
         yield from action.st(pad, record, bulk_dma=buffered)
@@ -330,7 +330,9 @@ def project(
         tag(tags, "GbMaps", "Read Only", 512)
     # Unbanked runtime writes cannot modify the cartridge window. Initialize
     # it once in the project and clear only writable memory on each reset.
-    initial = bytes(rom) + bytes(32768) if image else None
+    banked = len(rom) == 65536
+    preloaded = rom_aot and not banked
+    initial = bytes(rom) + bytes(32768) if preloaded else None
     tag(tags, "GbMem", "Read Only", 65536, initial)
     program = sub(
         sub(plc, "Programs"),
@@ -365,7 +367,6 @@ def project(
     if timed:
         for name in timer.TAGS:
             tag(local, name)
-    banked = len(rom) == 65536
     if banked:
         tag(tags, "GbRom", "Read Only", len(rom), rom)
         tag(local, "GbOffset")
@@ -385,17 +386,17 @@ def project(
     for name, lines in [
         (
             "BeginRun",
-            list(reset_lines(banked, timed, preloaded=rom_aot, buffered=buffered, checksum=rom[0x14D]))
+            list(reset_lines(banked, timed, preloaded=preloaded, buffered=buffered, checksum=rom[0x14D]))
             + (
                 ["GbPhase := 0;", "GbTicks := 0;", "GbJoy := 0;", "GbRam := 0;", "GbTimer := 0;"]
                 if runtime else []
             )
             + (cycle_reset() if clocked else []),
         ),
-        ("StepScan", main(target.schedule, preloaded=rom_aot, buffered=buffered, clocked=clocked).splitlines()),
+        ("StepScan", main(target.schedule, preloaded=preloaded, buffered=buffered, clocked=clocked).splitlines()),
         (
             "ExecuteBlock",
-            runtime_scan(target.schedule, blocks, image, buffered, clocked, skip_idle)
+            runtime_scan(target.schedule, blocks, image, buffered, clocked, skip_idle, banked)
             if runtime
             else execute_scan(code, banked, target.schedule, buffered),
         ),

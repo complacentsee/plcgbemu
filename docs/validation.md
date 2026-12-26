@@ -35,6 +35,14 @@ Run the paired offline measurement with a local cartridge. It includes startup a
 python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --profile profiles/l61-v20-live.json
 ```
 
+## Clocked four-bank replay
+
+A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. During the run the controller reported 260,246 of 524,288 user-memory DINTs in use. The physical controller was untouched.
+
+The input sequence starts with update zero at reset. Press Start on updates 24–27. Hold Right from update 84 and add A when the update is at least 114 and its remainder modulo 42 is less than 15. All other inputs are released. The first 160 CIP responses matched the model on command, PC, block count, scan count, display data and all 432 raster words. The controller reported zero major and minor faults. Updates 84–159 averaged 2.81 updates/s including transport, with a median of 71 scans.
+
+Offline, the two optimized decoders agreed across 320 updates. The byte decoder also matched the four-dot reference on elapsed dots and guest state, including the selected bank. Against PyBoy with audio disabled, 302 of 319 comparable screens matched exactly using the previous snapshot for each completed reference display. Eight differences fell within startup and the title transition through update 40. Nine later differences were confined to the top 15 rows. This checks early gameplay only.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

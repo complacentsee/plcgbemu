@@ -40,7 +40,7 @@ def main():
     parser.add_argument(
         "--runtime",
         action="store_true",
-        help="experimental ROM-only instruction dispatcher",
+        help="instruction dispatcher (64 KiB MBC1 requires --clocked)",
     )
     parser.add_argument(
         "--hot-blocks",

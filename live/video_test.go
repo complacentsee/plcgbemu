@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -182,5 +183,41 @@ func TestRasterCommandGuard(t *testing.T) {
 		if !race && (len(frame.Raster) != 432 || frame.Raster[431] != 431 || frame.Requests != s.requests) {
 			t.Fatal("incomplete raster or uncounted requests")
 		}
+	}
+}
+
+type clockedBankPLC struct {
+	*rasterPLC
+	rom bankPLC
+}
+
+func (c *clockedBankPLC) Read(name string, dst any) error {
+	if strings.HasPrefix(name, "GbRom[") {
+		return c.rom.Read(name, dst)
+	}
+	return c.rasterPLC.Read(name, dst)
+}
+
+func TestClockedBankStream(t *testing.T) {
+	rom := make([]byte, 65536)
+	rom[0x147], rom[0x148], rom[65535] = 1, 1, 99
+	v := &clockedBankPLC{rasterPLC: &rasterPLC{videoPLC: newPLC(0)}}
+	v.rom.banks[0x147], v.rom.banks[0x148] = 1, 1
+	play := func() (picture, error) {
+		var out bytes.Buffer
+		var frame picture
+		if err := stream(v, bytes.NewReader(rom), &out, time.Second, true, true, nil); err != nil {
+			return frame, err
+		}
+		err := json.Unmarshal(out.Bytes(), &frame)
+		return frame, err
+	}
+	if _, err := play(); err == nil || v.writes != 0 {
+		t.Fatal("accepted a mismatch in the last ROM bank")
+	}
+	v.rom.banks[65535] = 99
+	frame, err := play()
+	if err != nil || frame.Command != 256 || len(frame.Raster) != 432 || v.writes != 1 {
+		t.Fatalf("clocked bank attach: %v, command %d, raster %d, writes %d", err, frame.Command, len(frame.Raster), v.writes)
 	}
 }

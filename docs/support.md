@@ -12,7 +12,8 @@ Add `--clocked` to `--runtime` for the four-dot machine-cycle scheduler. In the 
 | Divider and timer | All four TAC rates, DIV and TAC falling edges, delayed TIMA reload, interrupt assertion, TMA and TIMA writes during reload | Events have machine-cycle resolution. |
 | LCD timing | LY, LYC, combined STAT edges, VBlank, display restart, scroll and sprite fetch delays, access windows | No dot-by-dot pixel FIFO or full window timing model. |
 | Display | Per-row LCDC, scroll, palettes, WX and internal window row. A hidden window pauses its row counter. | VRAM and OAM come from frame publication. Mid-line writes and earlier versions of tile and object memory are lost. |
-| DMA and memory | OAM DMA startup, restart, source mapping and contention, HRAM and echo RAM execution | No general bus-conflict model. Only fixed 32 KiB ROM layouts, including the two-bank MBC5 DMA probe with one 8 KiB RAM bank. No battery persistence. |
+| DMA and memory | OAM DMA startup, restart, source mapping and contention, HRAM and echo RAM execution | No general bus-conflict model. No battery persistence. |
+| Cartridges | Fixed 32 KiB layouts including the two-bank MBC5 DMA probe, plus [64 KiB MBC1](design.md#banked-cartridges) with banked instruction fetches, operands and DMA | The four-bank profile requires type 1 with no cartridge RAM. Larger ROMs and banked RAM are unsupported. |
 | Serial | Internal clock and completion interrupt with an unconnected input | No external link, audio or CGB support. |
 
 Without idle skipping, each dispatch slot advances four dots even in HALT. A request ends at VBlank or after a frame interval with the LCD disabled. A partially executed instruction continues on the next request. A steady LCD frame takes 17,556 slots, or 138 scans at 16 blocks of eight slots per scan. See the [physical L61 measurements](validation.md#clocked-idle-performance). Hot blocks bypass cycle scheduling and cannot be combined with this mode.

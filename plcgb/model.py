@@ -61,8 +61,9 @@ class Machine:
                 self.state.update(cycle.tables(rom, rom_aot), GbRaster=[0] * 432)
                 from .cycle_eval import compile_step
 
-                self.cycle_step = compile_step(rom_aot, skip_idle)
-                self.actions = cycle.step(rom_aot, skip_idle)
+                banked = len(rom) == 65536
+                self.cycle_step = compile_step(rom_aot, skip_idle, banked)
+                self.actions = cycle.step(rom_aot, skip_idle, banked)
             elif rom_aot:
                 image = romcode.compile_image(rom)
                 self.state.update(image.tables())

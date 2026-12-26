@@ -15,7 +15,7 @@ from plcgb.target import DEFAULT, load
 # values from the previous search are overwritten before their next use.
 OAM_SCRATCH = {"GbSprites", "GbObjTiles", "GbPenalty", "GbObjX", "GbObjY", "GbTileMask", "GbBlank"}
 CHECK = sorted(
-    (set(cycle.TAGS) | set(runtime.TAGS) | set(SCALARS) | {"GbRaster", "GbMem"}) - OAM_SCRATCH
+    (set(cycle.TAGS) | set(runtime.TAGS) | set(SCALARS) | {"GbRaster", "GbMem", "GbOffset"}) - OAM_SCRATCH
 )
 
 

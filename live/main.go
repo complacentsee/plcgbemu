@@ -245,8 +245,8 @@ func run() error {
 	if *table && !*video {
 		return errors.New("-data-table requires -stream")
 	}
-	if *clocked && (!*video || *banked) {
-		return errors.New("-clocked requires an unbanked stream")
+	if *clocked && !*video {
+		return errors.New("-clocked requires -stream")
 	}
 	if *fast && !*video {
 		return errors.New("-fast-cip requires -stream")

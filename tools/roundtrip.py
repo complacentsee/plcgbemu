@@ -47,7 +47,7 @@ def validate(source, exported, rom, report):
 
     require(shape(source) == shape(exported), "tag shape or access changed")
     require(logic(source) == logic(exported), "rung or ST source changed")
-    preloaded = source.find('.//Tag[@Name="GbEntry"]') is not None
+    preloaded = source.find('.//Tag[@Name="GbRom"]') is None
     name = "GbMem" if preloaded else "GbRom"
     raw = exported.find(f'.//Tag[@Name="{name}"]/Data')
     expected = bytes(rom) + bytes(32768) if preloaded else rom

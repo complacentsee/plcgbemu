@@ -61,10 +61,12 @@ def validate(rom, *, clocked=False):
     # Two ROM banks and one 8 KiB RAM bank need no bank switching.
     layouts = (b"\x00\x00\x00", b"\x02\x00\x02", b"\x03\x00\x02")
     if clocked:
+        if len(rom) == 65536 and rom[0x147:0x14A] == b"\x01\x01\x00" and rom[0x143] != 0xC0:
+            return
         # Two-bank MBC5, fixed initial mapping and one RAM bank.
         layouts += (b"\x1a\x00\x02", b"\x1b\x00\x02")
     if len(rom) != 32768 or rom[0x147:0x14A] not in layouts or rom[0x143] == 0xC0:
-        raise d.Unsupported("runtime requires a 32 KiB DMG ROM-only or MBC1 with 8 KiB RAM")
+        raise d.Unsupported("expected a supported 32 KiB DMG layout or 64 KiB MBC1 without RAM (--clocked)")
 
 
 @dataclass

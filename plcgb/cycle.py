@@ -824,6 +824,13 @@ def advance_divider():
     ]
 
 
+def timer_limit():
+    # DIV already includes the first tick. A power-of-two timer tap
+    # changes at the next multiple. Sample that edge on the next dispatch.
+    bit = "GbTimerBit"
+    return E("-", bit, mask(DIV, E("-", bit, 1)))
+
+
 def halt_stride():
     """Stop at the next display event or just before a timer transition."""
     stride = "GbStride"
@@ -843,13 +850,10 @@ def halt_stride():
         [Branch(eq(MODE, 3), [S(stride, E("-", "GbBlank", DOT))], line_end)],
     )
     off = [Branch(E("<", "GbFrameDots", 70224), [S(stride, E("-", 70224, "GbFrameDots"))], [])]
-    # DIV already includes the first tick. A power-of-two timer tap
-    # changes at the next multiple. Sample that edge on the next dispatch.
-    bit = "GbTimerBit"
-    limit = E("-", bit, mask(DIV, E("-", bit, 1)))
+    limit = timer_limit()
     return [
         Branch(ne(mask(LCD, 128), 0), [lcd], off),
-        Branch(ne(bit, 0), [Branch(E(">", stride, limit), [S(stride, limit)], [])], []),
+        Branch(ne("GbTimerBit", 0), [Branch(E(">", stride, limit), [S(stride, limit)], [])], []),
         *advance_divider(),
     ]
 
@@ -877,8 +881,11 @@ def instruction_stride():
         *advance_divider(),
         S(WAIT, E("-", WAIT, E("-", stride, 4))),
     ]
+    # WAIT includes the first tick. At equality the next timer transition
+    # is the first tick of the following dispatch.
+    quiet_timer = either(eq("GbTimerBit", 0), E("<", WAIT, E("+", timer_limit(), 1)))
     instruction = Branch(
-        both(E(">", WAIT, 4), eq("GbTimerBit", 0)),
+        both(E(">", WAIT, 4), quiet_timer),
         [Branch(either(display_off, display_on), width, [])],
         [],
     )

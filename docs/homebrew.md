@@ -89,7 +89,7 @@ Run `python3 -m tools.homebrew /path/to/cartridges --clocked --skip-idle`. Both 
 | DMG-Snake | 82,800 | 81,789 | 19,586 | 76.3% |
 | Helicopter | 82,800 | 8,864 | 4,153 | 95.0% |
 | Tic-Tac-Toe | 82,845 | 7,155 | 1,991 | 97.6% |
-| Snake | 82,800 | 82,800 | 17,637 | 78.7% |
+| Snake | 82,800 | 82,800 | 17,401 | 79.0% |
 | Pocket Patrick | 82,826 | 8,286 | 2,375 | 97.1% |
 
 ## Measured agreement

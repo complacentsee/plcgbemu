@@ -37,11 +37,25 @@ python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --profile profi
 
 ## Clocked four-bank replay
 
-A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. During the run the controller reported 260,246 of 524,288 user-memory DINTs in use. The physical controller was untouched.
+A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. With timer-aware batching the controller reported 260,303 of 524,288 user-memory DINTs in use and 263,985 free. The physical controller was untouched.
 
-The input sequence starts with update zero at reset. Press Start on updates 24–27. Hold Right from update 84 and add A when the update is at least 114 and its remainder modulo 42 is less than 15. All other inputs are released. The first 160 CIP responses matched the model on command, PC, block count, scan count, display data and all 432 raster words. The controller reported zero major and minor faults. Updates 84–159 averaged 2.81 updates/s including transport, with a median of 71 scans.
+The input sequence starts with update zero at reset. Press Start on updates 24–27. Hold Right from update 84 and add A when the update is at least 114 and its remainder modulo 42 is less than 15. All other inputs are released. Both builds matched their models on all 160 CIP responses, including command, PC, block count, scan count, display data and all 432 raster words. Both runs reported zero controller faults. One cold boot of the second image timed out before the first request. A fresh copy of the same checkpoint booted successfully.
 
-Offline, the two optimized decoders agreed across 320 updates. The byte decoder also matched the four-dot reference on elapsed dots and guest state, including the selected bank. Against PyBoy with audio disabled, 302 of 319 comparable screens matched exactly using the previous snapshot for each completed reference display. Eight differences fell within startup and the title transition through update 40. Nine later differences were confined to the top 15 rows. This checks early gameplay only.
+| Emulated L61, updates 84–159 | Total scans | Median scans | Median controller ms | Median bridge ms | Updates/s |
+|---|---:|---:|---:|---:|---:|
+| Batching with timer disabled only | 5,540 | 71 | 319.80 | 341.40 | 2.81 |
+| Batching before the next timer edge | 3,950 | 51 | 283.68 | 306.17 | 3.23 |
+
+Across these movement inputs, the revised scheduler used 28.7% fewer scans. Throughput including CIP rose 14.7% in this pair of runs. The emulator shares host resources, so the scan counts are more reproducible than elapsed times. The throughput figure excludes model verification and rendering.
+
+Offline, the two optimized decoders agreed across 320 updates. Both also matched the four-dot reference on elapsed dots and guest state, including the selected bank. Against PyBoy with audio disabled, 302 of 319 comparable screens matched exactly using the previous snapshot for each completed reference display. Eight differences fell within startup and the title transition through update 40. Nine later differences were confined to the top 15 rows. This checks early gameplay only.
+
+To reproduce the 320-update offline timing and state check with a compatible local image, run the following commands. The first call in `tools.idle_cost` supplies update zero automatically. Omit `--rom-aot` to exercise the byte decoder.
+
+```sh
+keys=$(python3 -c 'print(bytes(128 if 24 <= i < 28 else 17 if i >= 114 and i % 42 < 15 else 1 if i >= 84 else 0 for i in range(1, 320)).hex())')
+python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --buttons "$keys"
+```
 
 ## Runtime divider regression
 

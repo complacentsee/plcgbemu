@@ -229,6 +229,35 @@ class ClockTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.check_stride("fa 04 ff", 4, **changes)
 
+    def test_timer_guard_stops_before_either_transition(self):
+        # The final LD tick can sample TIMA only if the next transition
+        # occurs strictly later. Exercise rising and falling edges and
+        # divider wrap. TIMA overflow starts the two-tick reload sequence.
+        for bit in (8, 32, 128, 512):
+            for edge in (bit, 65536):
+                for distance in range(4, min(bit, 24) + 1, 4):
+                    with self.subTest(bit=bit, edge=edge, distance=distance):
+                        full = machine("fa 05 ff")
+                        quick = machine("fa 05 ff", skip_idle=True)
+                        phase = edge - distance
+                        for m in (full, quick):
+                            m.state.update(GbTimerBit=bit, GbPhase=phase, GbClockHigh=phase & bit)
+                            m.mem[0xFF05:0xFF07] = bytes((255, 42))
+                        elapsed = 0
+                        while elapsed < 28:
+                            advance(quick, 1)
+                            stride = quick.state["GbStride"]
+                            if elapsed == 0:
+                                # An edge on the first tick was already
+                                # sampled. A falling edge here starts reload.
+                                rising_now = distance == 4 and edge == bit and bit >= 16
+                                can_finish = distance > 16 or rising_now
+                                self.assertEqual(stride, 16 if can_finish else 4)
+                            self.assertGreaterEqual(stride, 4)
+                            advance(full, stride // 4)
+                            elapsed += stride
+                            idle_cost.check_boundary(full, quick, elapsed)
+
     def test_halt_stops_before_timer_edges_and_at_display_events(self):
         self.check_stride("76", 56, GbHalted=1)
         self.check_stride("76", 4, GbHalted=1, GbDot=0)

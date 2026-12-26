@@ -26,6 +26,44 @@ def flag_demo():
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_divider_moves_between_reads_before_first_yield(self):
+        # Reset DIV, sample it twice in quick succession, then wait 256 clocks.
+        code = bytes.fromhex("e0 04 f0 04 47 f0 04 4f") + bytes(64) + bytes.fromhex("fa 04 ff 76")
+        for size in (1, 16):
+            m = Machine(cartridge(code), Schedule(size), runtime=True)
+            m.frame()
+            self.assertEqual(tuple(m.state["Gb" + r] for r in "BCA"), (0, 0, 1))
+
+    def test_divider_reset_preserves_frame_position(self):
+        # Entry JP, LD A, LDH IE, EI, LDH DIV finish at clock 52.
+        code = bytes.fromhex("3e 01 e0 ff fb e0 04 76 76")
+        m = Machine(cartridge(code, vblank=0x158), runtime=True)
+        m.frame()
+        self.assertEqual((m.state["GbPhase"] + m.state["GbTicks"]) & 65535, 4)
+        m.frame()
+        self.assertEqual(m.state["GbPhase"], (70224 - 52) & 65535)
+        self.assertEqual(m.state["GbTicks"], 20 + 16 + 4)
+
+    def test_overrun_delivers_pending_interrupt_without_rewinding_div(self):
+        rom = cartridge(bytes.fromhex("3e 01 e0 ff fb 76 76"), vblank=0x156)
+        m = Machine(rom, runtime=True)
+        m.frame()
+        m.state.update(GbPhase=32768, GbTicks=80000)
+        m.frame()
+        self.assertEqual(m.state["GbPhase"], (32768 + 80000) & 65535)
+        self.assertEqual(m.state["GbTicks"], 20 + 16 + 4)
+
+    def test_dma_wait_counts_elapsed_clocks(self):
+        for prefix, extra in [(b"", 0), (bytes.fromhex("3e c0"), 8)]:
+            m = Machine(flag_demo(), runtime=True)
+            m.state.update(GbPC=0xFF80, GbSP=0xC000, GbA=0xC0)
+            code = prefix + decode.DMA_STUB
+            m.mem[0xFF80 : 0xFF80 + len(code)] = code
+            for action in runtime.step():
+                action.run(m.state)
+            self.assertEqual(m.state["GbFault"], 0)
+            self.assertEqual(m.state["GbTicks"], 672 + extra)
+
     def test_flag_and_work_stack(self):
         rom = flag_demo()
         with self.assertRaises(decode.Unsupported):

@@ -36,7 +36,15 @@ A runtime block counts up to eight logical iterations. At the end of each scan t
 
 The stack must remain in work RAM or high RAM. Both bytes are checked on every push and pop. The only executable RAM is the verified high RAM DMA routine, optionally preceded by LD A,page. Writes to ROM, absent cartridge RAM and the unusable area above OAM are ignored. The same display packet format, command protocol and sole writable tag apply in both modes.
 
-A HALT or the taken back edge of an exact `LDH A,[high RAM] / AND A / JR Z` loop publishes a frame. The next command supplies VBlank before the continuation or polling retry. The game must enable VBlank and the LCD. There is no interrupt delivery during ordinary instructions. The virtual divider advances by 70,224 clocks per delivered event. LY advances on reads and STAT reports mode zero. Menu durations, sprite timing and pieces chosen using the divider can differ from hardware. Timer enable faults. Serial and sound registers are latches without link or audio emulation. The static translator remains appropriate for the supported LY polling, banked and timer profiles.
+A HALT or the taken back edge of an exact `LDH A,[high RAM] / AND A / JR Z` loop publishes a frame. The next command supplies VBlank before the continuation or polling retry. The game must enable VBlank and the LCD. There is no interrupt delivery during ordinary instructions. LY advances on reads and STAT reports mode zero. Menu durations, sprite timing and pieces chosen using the divider can differ from hardware. Timer enable faults. Serial and sound registers are latches without link or audio emulation. The static translator remains appropriate for the supported LY polling, banked and timer profiles.
+
+### Runtime divider
+
+A program can sample the [DIV register](https://eldred.fr/pandocs/Timer_and_Divider_Registers.html) at `$FF04` several times between interrupts. The runtime uses the upper byte of a 16-bit clock counter for each read. A write of any value resets the counter at the time of the write. The divider runs even when the programmable timer is disabled.
+
+`GbPhase` is the divider's base at the frame origin. `GbTicks` counts guest clocks since that origin, across PLC scans. A read uses the sum of both plus the offset of the read inside the current instruction or translated section. Translated sections add their fixed cost once at the end. Taken conditional branches add their extra clocks separately. A reset changes the base to cancel the elapsed clocks while preserving frame position. The memory array's DIV byte holds the last interrupt or reset sample. Guest port reads compute the current value.
+
+When a request resumes, the runtime advances to the 70,224-clock boundary and charges 20 clocks for interrupt entry. If execution already exceeded that interval, it delivers one pending interrupt at the elapsed time. This preserves the bounded frame model. Replaying the same button masks at the same updates reproduces the sequence. Host delays and pauses consume no guest clocks.
 
 ### Build-time specialization
 
@@ -84,7 +92,7 @@ A reachable direct TAC write selects the [timer](https://gbdev.io/pandocs/Timer_
 
 Each request advances a virtual 70,224-clock frame. The scheduler jumps between overflows and VBlank at HALT, retaining fractional timer progress. TAC selects 1,024, 16, 64 or 256 clocks per increment. Overflow reloads TIMA from TMA and dispatches the timer handler through the guest stack. Each return to HALT continues the same request until VBlank. On a tie VBlank goes first and the timer remains pending. Timer handlers consume the regular scan budget. A high interrupt rate can exhaust it.
 
-The first wait defines the frame origin. TAC writes restart the modeled phase. Guest instructions and interrupt entry consume no virtual time. Games relying on divider phase, delayed reload, timing races or the exact position of an interrupt within running code need a different timing model.
+In the static timer profile, the first wait defines the frame origin. TAC writes restart the modeled phase. Guest instructions and interrupt entry consume no virtual time. Games relying on divider phase, delayed reload, timing races or the exact position of an interrupt within running code need a different timing model.
 
 ### Banked cartridges
 

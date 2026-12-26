@@ -6,7 +6,7 @@ without a cycle-accurate PPU, sound device, timer interrupts or link partner.
 """
 
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from . import decode as d
 from .compiler import (
@@ -27,11 +27,13 @@ from .compiler import (
 from .ir import Branch, mem, value
 from .ir import Expr as E
 from .ir import Store as S
+from .timer import FRAME
 
 LO, WORD = "GbLo", "GbWord"
 ADDR, DATA, WRITE = "GbAddr", "GbData", "GbWrite"
 OP, CB, SEL = "GbOp", "GbCb", "GbSelect"
-TAGS = (LO, WORD, DATA, WRITE, OP, CB, SEL, "GbPhase", "GbBatch")
+TICKS = "GbTicks"
+TAGS = (LO, WORD, DATA, WRITE, OP, CB, SEL, "GbPhase", "GbBatch", TICKS)
 BATCH = 8
 SIZES = d.SIZE | {0xE2: 1, 0xF2: 1, 0xE9: 1}
 FAULT = "GbFault"
@@ -83,16 +85,56 @@ def checked_stack(actions, *, take=False):
 
 
 def push(lo, hi, after):
-    return checked_stack([S(SP, E("-", SP, 2)), S(mem(SP), lo), S(mem(E("+", SP, 1)), hi), *after])
+    return checked_stack(
+        [S(SP, E("-", SP, 2)), S(mem(SP), lo), S(mem(E("+", SP, 1)), hi), *after]
+    )
 
 
 def pop(actions):
     return checked_stack([*actions, S(SP, E("+", SP, 2))], take=True)
 
 
-def read_port():
+def clocks(op, cb=0):
+    """SM83 clocks for a supported instruction, before taken-branch adjustments."""
+    if op == 0xCB:
+        if cb & 7 != 6:
+            return 8
+        return 12 if cb & 192 == 64 else 16
+    if op == d.CALL:
+        return 24
+    if op in d.PUSH | d.RST or op in (0xC3, 0xC9, d.RETI, 0xEA, 0xFA, 0xF5):
+        return 16
+    if (
+        SIZES[op] == 3
+        or op in d.POP
+        or op in (0x18, 0x34, 0x35, 0x36, 0xE0, 0xF0, 0xF1)
+    ):
+        return 12
+    if op in d.PAIR_STEP | d.PAIR_INDIRECT | d.RET or op in (
+        0x09,
+        0x19,
+        0x29,
+        0x39,
+        0xE2,
+        0xF2,
+    ):
+        return 8
+    if 0x40 <= op < 0xC0 and op != d.HALT and (op & 7 == 6 or 0x70 <= op <= 0x77):
+        return 8
+    return 4 * SIZES[op]
+
+
+def tick(n):
+    return S(TICKS, E("+", TICKS, n))
+
+
+def read_port(offset):
+    # Sample DIV at the data read. Translated code includes the constant
+    # clocks of earlier instructions in the same section in this offset.
+    divider = high(E("+", "GbPhase", E("+", TICKS, offset)))
     # LDH reads use the same active-low joypad rows as the static compiler.
     return [
+        Branch(E("=", ADDR, 0xFF04), [S(DATA, divider)], []),
         Branch(E("=", ADDR, 0xFF00), bus(0xFF00, dest=DATA), []),
         Branch(
             E("=", ADDR, 0xFF44),
@@ -100,7 +142,10 @@ def read_port():
                 Branch(
                     E("=", mask(mem(0xFF40), 128), 0),
                     [S(DATA, 0)],
-                    [S(DATA, E("+", DATA, 1)), Branch(E(">", DATA, 153), [S(DATA, 0)], [])],
+                    [
+                        S(DATA, E("+", DATA, 1)),
+                        Branch(E(">", DATA, 153), [S(DATA, 0)], []),
+                    ],
                 ),
                 S(mem(0xFF44), DATA),
             ],
@@ -110,7 +155,7 @@ def read_port():
     ]
 
 
-def access(address, source=None, dest=A):
+def access(address, source=None, dest=A, *, offset=0):
     # Defer writes until after the opcode so DMA and display logging have
     # one common site. Capture the address before post-incrementing HL.
     if source is not None:
@@ -119,9 +164,11 @@ def access(address, source=None, dest=A):
         S(ADDR, address),
         Branch(within(ADDR, 0xE000, 0xFE00), [S(ADDR, E("-", ADDR, 0x2000))], []),
         S(DATA, mem(ADDR)),
-        Branch(within(ADDR, 0xFF00, 0xFF80), read_port(), []),
+        Branch(within(ADDR, 0xFF00, 0xFF80), read_port(offset), []),
         Branch(
-            E("OR", within(ADDR, 0xA000, 0xC000), within(ADDR, 0xFEA0, 0xFF00)), [S(DATA, 255)], []
+            E("OR", within(ADDR, 0xA000, 0xC000), within(ADDR, 0xFEA0, 0xFF00)),
+            [S(DATA, 255)],
+            [],
         ),
         S(dest, DATA),
     ]
@@ -139,11 +186,19 @@ def write_bus():
         Branch(
             writable,
             [
-                Branch(within(WRITE, 0xE000, 0xFE00), [S(WRITE, E("-", WRITE, 0x2000))], []),
-                Branch(E("=", WRITE, 0xFF00), [S(DATA, mask(DATA, 48))], []),
-                Branch(E("=", WRITE, 0xFF04), [S(DATA, 0), S("GbPhase", 0)], []),
                 Branch(
-                    E("AND", E("=", WRITE, 0xFF07), E("<>", mask(DATA, 4), 0)), [S(FAULT, 6)], []
+                    within(WRITE, 0xE000, 0xFE00), [S(WRITE, E("-", WRITE, 0x2000))], []
+                ),
+                Branch(E("=", WRITE, 0xFF00), [S(DATA, mask(DATA, 48))], []),
+                Branch(
+                    E("=", WRITE, 0xFF04),
+                    [S(DATA, 0), S("GbPhase", mask(E("-", 0, TICKS), 65535))],
+                    [],
+                ),
+                Branch(
+                    E("AND", E("=", WRITE, 0xFF07), E("<>", mask(DATA, 4), 0)),
+                    [S(FAULT, 6)],
+                    [],
                 ),
                 S(mem(WRITE), DATA),
                 Branch(E("=", WRITE, 0xFF46), bus(0xFF46, DATA), []),
@@ -154,7 +209,8 @@ def write_bus():
 
 
 def interrupt():
-    # Virtual DIV advances by 70,224 clocks between VBlank events.
+    # A long request may have run past VBlank. Deliver its pending
+    # event immediately instead of moving the divider backwards.
     ready = E("AND", E("=", "GbIME", 1), E("=", mask(mem(0xFFFF), 1), 1))
     return [
         Branch(
@@ -167,7 +223,9 @@ def interrupt():
                         mask(PC),
                         high(PC),
                         [
-                            S("GbPhase", mask(E("+", "GbPhase", 70224), 65535)),
+                            Branch(E("<", TICKS, FRAME), [S(TICKS, FRAME)], []),
+                            S("GbPhase", mask(E("+", "GbPhase", TICKS), 65535)),
+                            S(TICKS, 20),  # interrupt entry
                             S(mem(0xFF04), high("GbPhase")),
                             S(mem(0xFF0F), mask(mem(0xFF0F), 254)),
                             S("GbIME", 0),
@@ -209,11 +267,17 @@ def control(op):
             match = E(
                 "AND",
                 E("=", mem(PC), 0xF0),
-                E("AND", within(mem(E("+", PC, 1)), 128, 255), E("=", mem(E("+", PC, 2)), 0xA7)),
+                E(
+                    "AND",
+                    within(mem(E("+", PC, 1)), 128, 255),
+                    E("=", mem(E("+", PC, 2)), 0xA7),
+                ),
             )
             taken.append(
                 Branch(
-                    E("AND", E("=", LO, 251), E("<", PC, 32764)), [Branch(match, parked(), [])], []
+                    E("AND", E("=", LO, 251), E("<", PC, 32764)),
+                    [Branch(match, parked(), [])],
+                    [],
                 )
             )
     else:
@@ -221,7 +285,8 @@ def control(op):
     if op in d.RST or op in (0xC9, d.RETI, 0xC3, 0x18, d.CALL):
         return taken
     cond = (E("<>", NZ, 0), E("=", NZ, 0), E("=", CY, 0), E("<>", CY, 0))
-    return [Branch(cond[(op >> 3) & 3], taken, [])]
+    extra = 12 if op in d.CALLS | d.RET else 4
+    return [Branch(cond[(op >> 3) & 3], [tick(extra), *taken], [])]
 
 
 def prefix():
@@ -231,7 +296,11 @@ def prefix():
 
     read, write = {}, {}
     for n, reg in enumerate(REGS):
-        read[n] = [S(CB, reg)] if reg else access(pair("HL"), dest=CB)
+        if reg:
+            read[n] = [S(CB, reg)]
+        else:
+            read[n] = access(pair("HL"), dest=CB, offset=12)
+            read[n].append(Branch(E("=", mask(LO, 192), 64), [tick(4)], [tick(8)]))
         write[n] = [S(reg, CB)] if reg else access(pair("HL"), CB)
     operations = {i: extended(i + 6, operand) for i in range(0, 256, 8)}
     return [
@@ -242,7 +311,8 @@ def prefix():
     ]
 
 
-def opcode(op, size):
+def opcode(op, size, prior=0):
+    offset = prior + (8 if op in (0x34, 0x35) else clocks(op))
     if op in d.ENDS or op == 0xE9:
         return control(op)
     if op == 0xCB:
@@ -256,8 +326,8 @@ def opcode(op, size):
             )
         ]
     if op in (0xE2, 0xF2, 0xE0, 0xF0):
-        offset = "GbC" if op in (0xE2, 0xF2) else LO
-        address = E("+", 0xFF00, offset)
+        port = "GbC" if op in (0xE2, 0xF2) else LO
+        address = E("+", 0xFF00, port)
         if op in (0xE0, 0xE2):
             return access(address, A)
         # LDH addresses can only reach I/O, high RAM or IE. Only the
@@ -265,24 +335,44 @@ def opcode(op, size):
         return [
             S(ADDR, address),
             S(DATA, mem(ADDR)),
-            Branch(E("<", offset, 128), read_port(), []),
+            Branch(E("<", port, 128), read_port(offset), []),
             S(A, DATA),
         ]
     arg = WORD if size == 3 else LO
-    return lower(d.Instruction(0, op, arg, size), access, push_pair=push, pop_pair=pop)
+    return lower(
+        d.Instruction(0, op, arg, size),
+        partial(access, offset=offset),
+        push_pair=push,
+        pop_pair=pop,
+    )
 
 
 def hram():
     # A short optional LD A,page precedes the standard DMA routine.
     stub = d.DMA_STUB
-    body = [*bus(0xFF46, A), S(A, 0), S(NZ, 0), S(NH, 64), *control(0xC9)]
+    # Collapsed DMA stub: LDH, LD, 40 DEC/JR pairs (last untaken), RET.
+    # Limit the counter on this unusually long path even for the largest
+    # scan budget. Keep the low divider bits and the pending VBlank.
+    body = [
+        Branch(E(">", TICKS, 1073741824), [S(TICKS, E("-", TICKS, 536870912))], []),
+        tick(672),
+        *bus(0xFF46, A),
+        S(A, 0),
+        S(NZ, 0),
+        S(NH, 64),
+        *control(0xC9),
+    ]
     for n in reversed(range(len(stub))):
         body = [Branch(E("=", mem(E("+", PC, n)), stub[n]), body, [S(FAULT, 7)])]
     return [
         Branch(
             within(PC, 0xFF80, 0xFFFF - len(stub) + 1),
             [
-                Branch(E("=", mem(PC), 0x3E), [S(A, mem(E("+", PC, 1))), S(PC, E("+", PC, 2))], []),
+                Branch(
+                    E("=", mem(PC), 0x3E),
+                    [tick(8), S(A, mem(E("+", PC, 1))), S(PC, E("+", PC, 2))],
+                    [],
+                ),
                 Branch(E("<", PC, 0x10000 - len(stub)), body, [S(FAULT, 7)]),
             ],
             [S(FAULT, 1)],
@@ -301,7 +391,7 @@ def step():
             setup.insert(0, S(LO, mem(E("+", PC, 1))))
         if size == 3:
             setup.insert(1, S(WORD, E("+", LO, E("*", mem(E("+", PC, 2)), 256))))
-        actions = setup + opcode(op, size)
+        actions = setup + opcode(op, size) + [tick(clocks(op))]
         if size > 1:
             actions = [Branch(E("<", PC, 32769 - size), actions, [S(FAULT, 1)])]
         groups.setdefault(op & 0xF0, {})[op] = actions

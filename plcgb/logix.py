@@ -312,7 +312,7 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks
     for name, lines in [
         (
             "BeginRun",
-            list(reset_lines(banked, timed)) + (["GbPhase := 0;"] if runtime else []),
+            list(reset_lines(banked, timed)) + (["GbPhase := 0;", "GbTicks := 0;"] if runtime else []),
         ),
         ("StepScan", main(target.schedule).splitlines()),
         (

@@ -2,6 +2,14 @@
 
 Run from the repository root. The default workflow tests the original Pulse diagnostic. Additional local checks use a separate reference emulator and an optional Logix file converter. Nothing here downloads a project to hardware.
 
+## Runtime divider regression
+
+A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.
+
+Run `python3 -m unittest tests.test_runtime tests.test_aot` to exercise the original synthetic fixtures. One writes DIV, takes two close samples, executes 64 NOPs and samples again before the first yield. It expects 0, 0 and 1 with both one and sixteen blocks per scan. Other tests cross a divider edge inside one translated section, compare direct and indirect reads, check taken and untaken branches, and cover interrupt entry, a reset partway through a frame and the collapsed DMA wait.
+
+The 384-section test build matched 13,824 randomized comparisons with the instruction dispatcher. A 725-update replay and a separate 1,600-update replay matched the model on the paced L61 emulator. Moving the final Start press by zero through nine updates in the offline model produced ten distinct opening triples on this input path. Individual pieces can still repeat.
+
 ## Runtime performance
 
 A dedicated 1756-L61/B running 20.12.79 executed the same 725-update input replay on three builds of a private 32 KiB cartridge. RSLogix 20.01 exported each project and the online routines were checked after download. All runs matched the interpreter's program counter, block count, scan count, and display bytes at every update. The final 64 KiB memory images matched. Controller major, minor and guest faults were zero.

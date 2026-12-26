@@ -31,11 +31,41 @@ class SpecializationTests(unittest.TestCase):
         if direct.state["GbWrite"]:
             for action in runtime.write_bus():
                 action.run(direct.state)
-        for name in set(SCALARS + ["GbPhase"]) - {"GbTmp", "GbAddr"}:
+        for name in set(SCALARS + ["GbPhase", "GbTicks"]) - {"GbTmp", "GbAddr"}:
             self.assertEqual(direct.state[name], interpreted.state[name], name)
         self.assertEqual(direct.mem, interpreted.mem)
         self.assertEqual(direct.state["GbFaultPC"], pc)
         return direct
+
+    def test_divider_read_offsets_within_one_section(self):
+        # Read just before and just after the 256-clock edge.
+        m = self.equivalent("f0 04 47 f0 04 76", 4, GbTicks=240)
+        self.assertEqual((m.state["GbB"], m.state["GbA"]), (0, 1))
+        for op, clocks in [("f2", 8), ("f0 04", 12), ("fa 04 ff", 16), ("7e", 8)]:
+            for diff in (-4, 0):
+                m = self.equivalent(
+                    "00 " + op + " 76",
+                    3,
+                    GbC=4,
+                    GbH=255,
+                    GbL=4,
+                    GbTicks=256 - clocks - 4 + diff,
+                )
+                self.assertEqual(m.state["GbA"], int(diff == 0))
+        self.equivalent("cb 46 cb 06", 2, GbH=255, GbL=4, GbTicks=244)
+        self.equivalent("3e ab e0 04", 2, GbTicks=12345, GbPhase=54321)
+        self.equivalent("f0 04 76", 2, GbTicks=65528)
+
+    def test_conditional_clock_costs(self):
+        for op, no, yes in [
+            ("20 02", 8, 12),
+            ("c2 50 01", 12, 16),
+            ("c4 50 01", 12, 24),
+            ("c0", 8, 20),
+        ]:
+            for nz, clocks in enumerate((no, yes)):
+                m = self.equivalent(op, 1, GbNZ=nz, GbSP=0xFF90)
+                self.assertEqual(m.state["GbTicks"], clocks)
 
     def test_side_effects_and_terminators(self):
         # LDH to high RAM can stay inline. Joypad I/O must commit before the next read.

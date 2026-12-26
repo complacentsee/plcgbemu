@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 
 from . import decode as d
 from . import runtime as rt
@@ -42,7 +43,7 @@ def translate(rom, start, limit):
     """Only specialize sequential opcodes. Never assume register or RAM values."""
     pc = start
     operations = []
-    count = 0
+    count = elapsed = 0
     while count < limit and pc < len(rom):
         op = rom[pc]
         size = rt.SIZES.get(op)
@@ -50,33 +51,36 @@ def translate(rom, start, limit):
             break
         arg = int.from_bytes(rom[pc + 1 : pc + size], "little")
         if op == 0xCB:
-            actions = extended(arg, rt.access)
+            actions = extended(arg, partial(rt.access, offset=elapsed + 12))
         elif op == 0xFA and arg < len(rom):
             # Runtime cartridges are immutable, with no bank switching.
             actions = [Store(A, rom[arg])]
         elif op in (0xEA, 0xFA, 0xE0, 0xF0):
             address = arg if size == 3 else 0xFF00 + arg
             if not plain_ram(address):
-                actions = rt.opcode(op, size)
+                actions = rt.opcode(op, size, elapsed)
             elif op in (0xEA, 0xE0):
                 # Store.st still records VRAM and OAM changes in order.
                 actions = [Store(mem(address), A)]
             else:
                 actions = [Store(A, mem(address))]
         else:
-            actions = rt.opcode(op, size)
+            actions = rt.opcode(op, size, elapsed)
         if size > 1:
             operations.append(Store(rt.LO, arg & 255))
         if size == 3:
             operations.append(Store(rt.WORD, arg))
         operations.append(Store(PC, pc + size))
         operations.extend(actions)
+        elapsed += rt.clocks(op, arg)
         count += 1
         # One PC store per section also covers faults at the scan limit.
         operations.append(Store("GbFaultPC", pc))
         if terminal(actions) or op in d.ENDS or op == 0xE9:
             break
         pc += size
+    if count:
+        operations.append(rt.tick(elapsed))
     # Preserve the bus data until the deferred write commits. Other
     # scratch registers can be discarded at the section boundary.
     scratch = {rt.LO, rt.WORD, rt.ADDR, "GbTmp"}

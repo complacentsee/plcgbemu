@@ -33,7 +33,7 @@ python3 -m tools.compat --runtime --keys RULD build/orbit.gb
 python3 -m plcgb play --runtime --rom build/orbit.gb --port 8869
 ```
 
-The [execution limits](docs/design.md#runtime-dispatch) describe the supported waits, approximate divider and silent single-player I/O. `build`, `trace`, `tools.live_trace` and `tools.roundtrip` accept the same option. Generated project files and validation traces contain the cartridge. Keep them private when using your own backup.
+The [runtime divider](docs/design.md#runtime-divider) advances with guest instruction timing, including between reads in one update. Games that sample it can produce different results when button timing changes. Rebuild and download the project to update an older PLC runtime. The [execution limits](docs/design.md#runtime-dispatch) describe the supported waits and silent single-player I/O. `build`, `trace`, `tools.live_trace` and `tools.roundtrip` accept the same option. Generated project files and validation traces contain the cartridge. Keep them private when using your own backup.
 
 ### Translate frequently used code at build time
 

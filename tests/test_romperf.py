@@ -13,6 +13,36 @@ from tools.runtime_cost import measure
 
 
 class TraceTests(unittest.TestCase):
+    def test_large_profile_is_rom_only(self):
+        # Each JR +0 ends a distinct section. A single visit cannot link
+        # two of them, so the selected entries can be counted directly.
+        rom = cartridge(b"\x18\x00" * 600 + b"\x76")
+        schedule = Schedule()
+        for budget in (384, 385, 576):
+            blocks = aot.profile(rom, schedule, b"", budget, rom_aot=True)
+            self.assertEqual(len(blocks), budget)
+            self.assertTrue(all(b.direct_hits == 1 for b in blocks.values()))
+        with self.assertRaisesRegex(ValueError, "1–576"):
+            aot.profile(rom, schedule, b"", 577, rom_aot=True)
+        with self.assertRaisesRegex(ValueError, "1–384"):
+            aot.profile(rom, schedule, b"", 385)
+
+    def test_large_dispatch_orders_only_within_each_leaf(self):
+        blocks = {pc: aot.Block(1, [], direct_hits=pc) for pc in range(576)}
+        lines = aot.dispatch(blocks, "", record_video, 128, rom_aot=True)
+        leaves = []
+        for line in lines:
+            token = line.strip()
+            if token == "CASE GbPC OF":
+                leaves.append([])
+            elif token.endswith(":"):
+                leaves[-1].append(int(token[:-1]))
+        self.assertEqual(max(map(len, leaves)), 5)
+        for leaf in leaves:
+            self.assertEqual(leaf, sorted(leaf, reverse=True))
+        # A PC may only move within its range of the comparison tree.
+        self.assertEqual([pc for leaf in leaves for pc in sorted(leaf)], list(blocks))
+
     def test_scan_tail(self):
         # The entry JP consumes one of eight slots. Seven INC instructions
         # fit, and the remainder can start at the next scan boundary.
@@ -96,6 +126,7 @@ class TraceTests(unittest.TestCase):
         blocks = aot.profile(rom, Schedule(3), b"", 32, rom_aot=True)
         sides = {pc for pc, b in blocks.items() if b.side_entry}
         self.assertEqual(sides, {0x163})
+        self.assertLess(blocks[0x163].direct_hits, blocks[0x160].direct_hits)
         self.assertLessEqual(len(sides), len(blocks) // 8)
         heads = dict(aot.traces(blocks, 24, rom_aot=True))
         self.assertIn(0x163, heads)

@@ -47,7 +47,7 @@ python3 -m tools.runtime_cost --rom build/orbit.gb --keys RULDRULD --train 4 --h
 
 The second command optionally checks the generated project with `acd_go`. The third trains on reset and the first four inputs, then estimates what fraction of guest steps would use translated sections over the remaining four inputs. It also reports how many sections ran through a direct link. Add `translated_dispatches` and `interpreted_steps` to count trips through the main dispatcher. Measure elapsed time separately on the target controller.
 
-Choose a budget from 1 to 384. Frequent single instructions qualify too. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
+Choose a budget from 1 to 384, or up to 576 with `--rom-aot`. Frequent single instructions qualify too. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
 
 ### Compile all ROM entry points
 
@@ -58,8 +58,10 @@ python3 -m plcgb inspect --runtime --rom-aot --rom build/orbit.gb
 python3 -m plcgb play --runtime --rom-aot --rom build/orbit.gb
 python3 -m plcgb build --runtime --rom-aot --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
 python3 -m tools.roundtrip --acd acd --runtime --rom-aot --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
-python3 -m tools.runtime_cost --rom-aot --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64
+python3 -m tools.runtime_cost --rom-aot --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64 --per-update
 ```
+
+To investigate slow frames, add `--per-update` to `tools.runtime_cost`. Match each update to the viewer trace using reset as update zero. Compare `table_steps` and `translated_dispatches` across budgets with the same inputs and training prefix. Use controller timing to check the result. The [larger profile measurements](docs/validation.md#larger-rom-profiles) cover code size and frame times.
 
 Offline play and trace use the generated tables for all ROM instructions. Combining `--rom-aot` and `--hot-blocks` lets the compiler fit sections to scan boundaries and link up to eight of them, including guarded work RAM writes. The compiler also keeps frequently used jumps into the middle of a chain available as direct entries. This trades additional ST code for fewer lookups. See the [performance measurements](docs/validation.md#direct-entry-into-chains). Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
 

@@ -11,6 +11,9 @@ from .ir import Branch, Expr, Store, mem
 from .model import Machine
 from .optimize import forward, prune, reads
 
+MAX_BLOCKS = 384
+MAX_ROM_BLOCKS = 576
+
 
 @dataclass
 class Block:
@@ -18,6 +21,7 @@ class Block:
     actions: list
     successor: int | None = None
     side_entry: bool = False
+    direct_hits: int = 0
 
 
 def writes(actions, tag):
@@ -99,8 +103,9 @@ def translate(rom, start, limit):
 
 
 def profile(rom, schedule, buttons, budget, *, rom_aot=False):
-    if not 1 <= budget <= 384:
-        raise ValueError("expected 1–384 hot blocks")
+    maximum = MAX_ROM_BLOCKS if rom_aot else MAX_BLOCKS
+    if not 1 <= budget <= maximum:
+        raise ValueError(f"expected 1–{maximum} hot blocks")
     machine = Machine(rom, schedule, runtime=True)
     capacity = schedule.blocks_per_scan * rt.BATCH
     limit = min(d.MAX_BLOCK, capacity)
@@ -171,10 +176,13 @@ def profile(rom, schedule, buttons, budget, *, rom_aot=False):
         # Keep a single section available for common jumps into a chain.
         # Never duplicate the rest of the chain or grow the set of PCs.
         scores = {}
+        for pc, block in blocks.items():
+            block.direct_hits = counts[pc]
         for src, block in blocks.items():
             dst = block.successor
             if dst is not None and blocks[dst].size > 1:
                 other = counts[dst] - edges[src, dst]
+                blocks[dst].direct_hits = other
                 if other >= 2:
                     scores[dst] = other * blocks[dst].size
         for pc in sorted(scores, key=scores.get, reverse=True)[:len(blocks) // 8]:
@@ -319,8 +327,14 @@ def traces(blocks, capacity, *, rom_aot=False):
 def dispatch(blocks, pad, record, capacity, *, rom_aot=False):
     """Bound the miss cost for a sparse set of PCs without a 32K lookup table."""
 
+    # With a larger profile a fifth CASE arm can avoid an extra tree
+    # level. Rank the checks inside each leaf by visits from outside the
+    # chain. The split points still use sorted addresses.
+    large = rom_aot and len(blocks) > MAX_BLOCKS
+    leaf_size = 5 if large else 4
+
     def tree(entries, indent):
-        if len(entries) > 4:
+        if len(entries) > leaf_size:
             middle = len(entries) // 2
             yield f"{indent}IF GbPC < {entries[middle][0]} THEN"
             yield from tree(entries[:middle], indent + "    ")
@@ -328,6 +342,8 @@ def dispatch(blocks, pad, record, capacity, *, rom_aot=False):
             yield from tree(entries[middle:], indent + "    ")
             yield f"{indent}END_IF;"
             return
+        if large:
+            entries = sorted(entries, key=lambda e: blocks[e[0]].direct_hits, reverse=True)
         yield f"{indent}CASE GbPC OF"
         for pc, block in entries:
             yield f"{indent}    {pc}:"

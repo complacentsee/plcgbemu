@@ -101,6 +101,21 @@ class RomCodeTests(unittest.TestCase):
             self.assertEqual(result["profiled_steps"] + result["table_steps"], 38)
             self.assertEqual(result["profiled_steps"] > 0, bool(budget))
 
+    def test_per_update_excludes_training_and_reconciles_counts(self):
+        for rom_aot, budget in ((False, 16), (True, 0), (True, 16)):
+            args = flag_demo(), "RULD", 2, budget
+            report = measure(*args, rom_aot=rom_aot, per_update=True)
+            rows = report.pop("per_update")
+            self.assertEqual(measure(*args, rom_aot=rom_aot), report)
+            self.assertEqual([r["update"] for r in rows], [3, 4])
+            for key in rows[0].keys() - {"update", "scans"}:
+                self.assertEqual(sum(r[key] for r in rows), report[key], key)
+            for row in rows:
+                self.assertEqual(row["scans"], 1)
+                self.assertEqual("table_steps" in row, rom_aot)
+                if rom_aot:
+                    self.assertEqual(row["service_steps"], 1)
+
     def test_project_tables_and_dispatch(self):
         rom = flag_demo()
         with self.assertRaises(ValueError):

@@ -10,7 +10,9 @@ from plcgb.model import Machine
 from plcgb.target import DEFAULT, load
 
 
-def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=False):
+def measure(
+    rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=False, per_update=False
+):
     """Train on reset and a prefix, then count dispatches in the remaining updates."""
     keys = masks(keys)
     if not 0 <= train < len(keys):
@@ -69,13 +71,32 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
                 successor = None
         position += 1
 
-    for key in keys[train:]:
+    rows = []
+    for update, key in enumerate(keys[train:], start=train + 1):
+        if per_update:
+            old_dispatches = dispatches + entries
+            old_translated, old_interpreted = translated + entries, interpreted
+            old_entries, old_services = entries, services
         position = remaining = 0
         pending = False
         successor = None
         machine.frame(key, on_step=visit)
         if remaining:
             raise AssertionError("translated section crossed a frame boundary")
+        if per_update:
+            row = {
+                "update": update,
+                "scans": machine.scans,
+                "translated_dispatches": dispatches + entries - old_dispatches,
+                "translated_steps": translated + entries - old_translated,
+                "interpreted_steps": interpreted - old_interpreted,
+            }
+            if rom_aot:
+                row.update(
+                    table_steps=entries - old_entries,
+                    service_steps=services - old_services,
+                )
+            rows.append(row)
     total = interpreted + translated + entries + services
     result = {
         "sections": len(blocks),
@@ -96,6 +117,8 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
             service_steps=services,
             table_bytes=4 * (len(machine.state["GbEntry"]) + len(machine.state["GbPlan"])),
         )
+    if per_update:
+        result["per_update"] = rows
     return result
 
 
@@ -106,6 +129,10 @@ if __name__ == "__main__":
     cli.add_argument("--train", type=int, required=True, help="input count after reset")
     cli.add_argument("--hot-blocks", type=int, required=True)
     cli.add_argument("--rom-aot", action="store_true")
+    cli.add_argument(
+        "--per-update", action="store_true",
+        help="include held-out scan and dispatch counts by update (reset is update 0)",
+    )
     add_inputs(cli, default="RULDRULD")
     args = cli.parse_args()
     try:
@@ -116,6 +143,7 @@ if __name__ == "__main__":
             args.hot_blocks,
             load(args.profile).schedule,
             rom_aot=args.rom_aot,
+            per_update=args.per_update,
         )
     except ValueError as exc:
         cli.error(str(exc))

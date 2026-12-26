@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 
+from .aot import MAX_BLOCKS, MAX_ROM_BLOCKS
 from .buttons import add_inputs, inputs
 from .decode import discover
 from .display import pgm
@@ -41,7 +42,10 @@ def main():
         "--hot-blocks",
         type=int,
         default=0,
-        help="specialize up to 384 runtime blocks using --keys or --buttons during build",
+        help=(
+            f"specialize up to {MAX_BLOCKS} runtime blocks "
+            f"({MAX_ROM_BLOCKS} with --rom-aot) using --keys or --buttons during build"
+        ),
     )
     parser.add_argument(
         "--fast-cip",

@@ -76,9 +76,13 @@ Up to eight sections can share a dispatch. For a deferred write, only observed w
 
 A direct jump or a scan boundary can land inside a chain. When training sees a multi-instruction section entered at least twice from outside its usual link, the compiler can emit a second copy of that section as a standalone entry. It ranks candidates by those visits times section length and caps the copies at one eighth of the selected section count. A direct entry runs just that section. Entering through the chain still allows all subsequent links. The two paths use the same translated instructions and the same scan limit.
 
+With more than 384 selected sections the ROM dispatcher allows up to five PC labels per CASE instead of four. The compiler first splits the sorted addresses into ranges, then orders labels within each range by observed direct visits. For a standalone copy it subtracts visits through the incoming link. Ties keep the original PC order. These choices affect the lookup cost without changing scan limits or the shared ROM body selector.
+
 The compiler also delays assignments that only matter when a link fails. For example, the next section replaces the fault PC and cumulative instruction count on every path. The earlier values are needed only when the guard stops the chain. The compiler checks which tags the successor overwrites before any read. It can defer a literal assignment or a carry or half-carry test involving only registers when the intervening instructions and guard leave those tags untouched. Memory accesses stay in order.
 
 With `--rom-aot`, the coverage tool separates `profiled_steps`, `table_steps` and `service_steps`. Services include interrupt entry and high RAM DMA. They count toward the scan budget but are excluded from translated ROM steps. `side_entries` counts extra standalone copies included in `trace_entries`. `side_dispatches` counts direct visits to those copies during the held-out replay.
+
+`--per-update` adds a row per held-out input to the coverage JSON. The first row is numbered `train + 1`. A profiled chain counts as one translated dispatch even when several sections run. Each table step adds one translated dispatch. Services such as interrupt entry are counted separately. The model reports work counts and the schedule determines scans. The number of microseconds per scan depends on the controller and the code path.
 
 ### Dispatch and local optimization
 

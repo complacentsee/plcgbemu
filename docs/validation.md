@@ -878,6 +878,34 @@ All 480 commands matched the expected program counter, blocks, scans, display by
 
 Across the two short movement samples, each command averaged 168.0 ms on the PLC and 22.2 ms outside it. At that overhead the PLC would need to finish in 77.8 ms to sustain 10 updates/s or 27.8 ms to sustain 20.
 
+## Counting ROM dispatches
+
+The [movement replay](#reproducing-the-comparison) can tell us which instructions cost a trip through the PLC’s two CASE statements. Add `--dispatch` to the `tools.idle_cost` command. It works with `--scan-ir` and requires `--rom-aot` and a nonzero `--hot-blocks` budget.
+
+Each update has a `dispatch` object. Add `ordinary`, `stack` and `trained` to get the number of times the PLC would enter the ROM dispatcher. The same total appears in `banks`, split by physical 16 KiB bank. For example, a jump to the same CPU address after switching from bank 1 to bank 2 counts against bank 2.
+
+The counter observes the offline model just before it selects a handler. A trained block counts once even if it contains several instructions. A speculative fetch, a rejected stack transfer or an instruction executed by the four-dot scheduler adds nothing. These counts describe work inside an update. They do not measure elapsed time or controller scans. The generated project and CIP traffic stay unchanged.
+
+With 128 trained blocks the movement sample dispatched 112,561 handlers. Of these, 58,814 were ordinary instructions, 32,816 were trained blocks and 20,931 were stack operations. Banks 0 through 3 accounted for 70,679, 0, 2,539 and 39,343 dispatches respectively. The full 236-command sample had 237,373 dispatches. An independent count in the generated model agreed on all three movement totals.
+
+### Experiment with a single deadline check
+
+A trial based on `ed1d926` tried to reduce the cost of those lookups. Normally the PLC checks that the next instruction can run in a group and that it fits before the next device event. The trial encoded a duration of 380 dots for instructions that must run separately. With a maximum window of 256 dots, the deadline alone stopped the loop. The ordinary scheduler still charged each instruction its actual duration.
+
+The loop condition ran 125,299 times in the movement sample, including 11,302 stops. Each evaluation saved a comparison and a Boolean operation. The initial lookup gained a bit mask. The acd_go report stayed at 12,595 ST instructions and dropped from 15,441 to 15,440 translated operands. A check of all 65,536 entries preserved each handler, stack guard, fallback and effective timing. Studio exported the expected table bytes.
+
+On the paced emulator the trial reached 38.46 and 33.31 updates/s and 44.60 over the long interval. The bridge took 1.976, 2.282 and 5.292 seconds, including 1.733, 2.009 and 4.508 seconds of PLC time and 291, 313 and 903 CIP requests. One-minute host load ranged from 2.94 to 3.57. In four more runs the original build went first and last at 27.23 and 35.95 updates/s. The trial reached 32.23 and 30.94 in between. Each build won one pair. Emulated user memory fell by 641 DINTs to 482,126 of 524,288.
+
+On the physical L61, the same movement, repeat and long intervals used 206, 206 and 581 scans in every build. The three values in each cell follow that order. Bridge time includes PLC execution. Host load is the one-minute average before, between and after runs.
+
+| Build | PLC seconds | Bridge seconds | CIP requests | Updates/s | Picture changes/s | Host load |
+|---|---|---|---|---|---|---|
+| Original | 12.761 / 12.768 / 29.083 | 14.558 / 14.344 / 34.068 | 696 / 682 / 1,735 | 5.22 / 5.30 / 6.93 | 4.95 / 5.02 / 5.05 | 10.22 / 11.83 / 7.95 |
+| Single check | 12.787 / 12.788 / 29.137 | 14.477 / 14.826 / 34.956 | 677 / 742 / 1,863 | 5.25 / 5.13 / 6.75 | 4.97 / 4.86 / 4.92 | 4.89 / 3.80 / 3.33 |
+| Original reloaded | 12.699 / 12.710 / 28.956 | 14.509 / 14.325 / 34.229 | 668 / 691 / 1,741 | 5.24 / 5.31 / 6.90 | 4.96 / 5.03 / 5.03 | 2.96 / 4.14 / 4.86 |
+
+All replays matched the reference with zero major or minor faults. The trial saved 641 DINTs on hardware, using 480,964 of 524,288. It took slightly more PLC time than either original run across every interval. The project kept the original layout.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

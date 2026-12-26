@@ -42,6 +42,7 @@ ID_UNIT = 1 << 22
 DOT_UNIT = 1 << 16
 ROW_MASK = 240 * ID_UNIT + TRAINED
 COLUMN_MASK = 15 * ID_UNIT
+DISPATCH_KEY = mask("GbCode", ROW_MASK)
 
 
 def decode(rom, start):
@@ -582,7 +583,7 @@ def dispatch(layout, banked):
         key = start * ID_UNIT + TRAINED
         rows[key] = [columns(key, group)]
     keys = sorted(rows, key=lambda row: (-totals[row], row))
-    return rt.Case(mask(code, ROW_MASK), {row: rows[row] for row in keys})
+    return rt.Case(DISPATCH_KEY, {row: rows[row] for row in keys})
 
 
 def latches():

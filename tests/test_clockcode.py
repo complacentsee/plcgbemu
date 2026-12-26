@@ -787,6 +787,35 @@ class ClockCodeTests(unittest.TestCase):
         self.assertGreater(work[1], plain[1]["slots"])
         self.assertEqual(work[1], work[2])
 
+    def test_dispatch_counts_only_admitted_handlers_in_the_mapped_bank(self):
+        # Select bank 2, then loop there through PUSH, POP, INC and JR.
+        rom = cartridge("3e 02 ea 00 20 c3 00 40")
+        rom[0x8000:0x8005] = bytes.fromhex("c5 c1 04 18 fb")
+        opts = {"rom_aot": True, "hot_blocks": 16, "train": 0, "scan_ir": True}
+        plain = list(measure(rom, bytes(1), **opts))
+        observed = list(measure(rom, bytes(1), dispatch=True, **opts))
+        first, steady = [row.pop("dispatch") for row in observed]
+        self.assertEqual(plain, observed)
+        self.assertGreater(first["banks"][0], 0)
+        self.assertEqual(steady["banks"][0], 0)
+        for row in (first, steady):
+            self.assertEqual(row["banks"][1::2], [0, 0])
+            self.assertGreater(row["banks"][2], 0)
+            self.assertGreater(row["trained"], 0)
+            self.assertGreater(row["stack"], 0)
+            self.assertEqual(sum(row["banks"]), row["trained"] + row["stack"] + row["ordinary"])
+
+    def test_dispatch_ignores_the_halt_after_a_trained_block(self):
+        rom = cartridge("04 76")
+        rom = rom[:32768]
+        rom[0x147:0x14A] = bytes(3)
+        options = {"rom_aot": True, "hot_blocks": 1, "train": 0, "dispatch": True}
+        first, steady = measure(rom, bytes(1), **options)
+        self.assertEqual(first["dispatch"], {"banks": [1, 0], "trained": 1, "stack": 0, "ordinary": 0})
+        self.assertEqual(steady["dispatch"], {"banks": [0, 0], "trained": 0, "stack": 0, "ordinary": 0})
+        with self.assertRaisesRegex(ValueError, "--hot-blocks"):
+            list(measure(rom, b"", dispatch=True))
+
     def test_scan_work_includes_partial_and_full_final_scans(self):
         rom = cartridge("04 18 fd")
         opts = {"rom_aot": True, "hot_blocks": 4, "train": 0, "scan_ir": True}

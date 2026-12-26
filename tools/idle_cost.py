@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from plcgb import clockcode, cycle, runtime
+from plcgb import clockcode, cycle, decode, runtime
 from plcgb.buttons import add_inputs, inputs
 from plcgb.compiler import SCALARS
 from plcgb.cycle_eval import compile_actions
@@ -50,6 +50,39 @@ def elapsed(machine, key, scan_work=None):
     return dots + machine.state.get("GbStride", 4), slots
 
 
+class DispatchCounts:
+    """Count admitted handlers, excluding speculative fetches and fallbacks."""
+
+    def __init__(self, size):
+        self.bank_count = size // decode.BANK
+        self.reset()
+
+    def reset(self):
+        self.banks = [0] * self.bank_count
+        self.trained = self.stack = self.ordinary = 0
+
+    def snapshot(self):
+        return {
+            "banks": self.banks.copy(),
+            "trained": self.trained,
+            "stack": self.stack,
+            "ordinary": self.ordinary,
+        }
+
+    def observe(self, state):
+        pc = state["GbPC"]
+        if pc >= decode.BANK:
+            pc += state["GbOffset"]
+        self.banks[pc // decode.BANK] += 1
+        code = state["GbCode"]
+        if code & clockcode.TRAINED:
+            self.trained += 1
+        elif code & clockcode.STACK:
+            self.stack += 1
+        else:
+            self.ordinary += 1
+
+
 def measure(
     rom,
     keys,
@@ -60,8 +93,11 @@ def measure(
     train=None,
     count_ir=False,
     scan_ir=False,
+    dispatch=False,
 ):
     count_ir = count_ir or scan_ir
+    if dispatch and not hot_blocks:
+        raise ValueError("--dispatch requires --hot-blocks")
     if hot_blocks and not rom_aot:
         raise ValueError("clocked hot blocks require --rom-aot")
     if train is not None and (not hot_blocks or not 0 <= train <= len(keys)):
@@ -80,8 +116,12 @@ def measure(
         clock_blocks=starts,
         clock_visits=visits,
     )
-    if count_ir:
-        quick.cycle_step = compile_actions(quick.actions, count=True)
+    probe = None
+    if dispatch:
+        counts = DispatchCounts(len(rom))
+        probe = (clockcode.DISPATCH_KEY, counts.observe)
+    if count_ir or dispatch:
+        quick.cycle_step = compile_actions(quick.actions, count=count_ir, case_probe=probe)
     for index, key in enumerate(bytes(1) + keys):
         if count_ir:
             quick.state["_ir_count"] = 0
@@ -109,6 +149,9 @@ def measure(
                     f"boundary {index} counted {len(work)} of {quick.scans} scans"
                 )
             row["scan_ir"] = work
+        if dispatch:
+            row["dispatch"] = counts.snapshot()
+            counts.reset()
         yield row
 
 
@@ -133,6 +176,11 @@ def main():
         action="store_true",
         help="include executed IR statements for each scan and the update total",
     )
+    parser.add_argument(
+        "--dispatch",
+        action="store_true",
+        help="count admitted ROM handlers by kind and physical bank in each update",
+    )
     add_inputs(parser, default="." * 51)
     args = parser.parse_args()
     try:
@@ -145,6 +193,7 @@ def main():
             train=args.train,
             count_ir=args.count_ir,
             scan_ir=args.scan_ir,
+            dispatch=args.dispatch,
         ):
             print(json.dumps(row))
     except (OSError, RuntimeError, ValueError, AssertionError) as exc:

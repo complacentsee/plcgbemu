@@ -140,7 +140,7 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 				return out, err
 			}
 			s.last = cmd
-			s.fast.observe(full, p[6], received)
+			s.fast.observe(full, p[6], received, polls)
 			out = picture{Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
 			for _, area := range areas {
 				out.Video = append(out.Video, s.mem[area[0]:area[1]]...)

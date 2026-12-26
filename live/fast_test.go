@@ -89,19 +89,19 @@ func TestFastPollRejectsChangedOwnerAndFaults(t *testing.T) {
 func TestFastExpiryAndDelay(t *testing.T) {
 	f := new(fastCIP)
 	now := time.Now()
-	f.observe(false, 35000, now)
+	f.observe(false, 35000, now, 1)
 	if !f.consume(now) || f.consume(now) || f.delay() != 0 {
 		t.Fatal("guard reuse or early delay")
 	}
-	f.observe(false, 50000, now)
+	f.observe(false, 50000, now, 1)
 	if f.consume(now.Add(guardLifetime)) || f.delay() != 30*time.Millisecond {
 		t.Fatal("expiration or delay")
 	}
-	f.observe(false, 1000000, now)
+	f.observe(false, 1000000, now, 1)
 	if f.delay() != 31*time.Millisecond {
 		t.Fatal("delay must be bounded")
 	}
-	f.observe(true, 5000000, now)
+	f.observe(true, 5000000, now, 1)
 	if f.consume(now) || f.delay() != 0 {
 		t.Fatal("stale estimate after transition")
 	}
@@ -119,5 +119,45 @@ func TestFastBulkReaderFallbackAndBadROM(t *testing.T) {
 		if _, err := s.attach(make([]byte, 32768)); err == nil || v.writes != 0 {
 			t.Fatal("accepted invalid ROM", bad)
 		}
+	}
+}
+
+func TestFastPollBackoff(t *testing.T) {
+	f := new(fastCIP)
+	now := time.Now()
+	const us = 20000
+	f.observe(false, us, now, 2)
+	f.observe(false, us, now, 2)
+	if f.delay() != 15*time.Millisecond {
+		t.Fatal("learned without two samples")
+	}
+	f.observe(false, us, now, 2)
+	if f.delay() != 15500*time.Microsecond {
+		t.Fatal("miss did not delay next poll")
+	}
+	f.observe(false, us, now, 1)
+	if f.delay() != 15425*time.Microsecond {
+		t.Fatal("first read did not move earlier")
+	}
+	f.observe(false, 50000, now, 5)
+	if f.delay() != 15425*time.Microsecond {
+		t.Fatal("learned from a slow transition")
+	}
+	for i := 0; i < 30; i++ {
+		f.observe(false, us, now, 2)
+	}
+	if f.delay() != 20*time.Millisecond {
+		t.Fatal("delayed past predicted publication")
+	}
+	for i := 0; i < 100; i++ {
+		f.observe(false, us, now, 1)
+	}
+	if f.delay() != 15*time.Millisecond {
+		t.Fatal("exceeded maximum lead")
+	}
+	f.observe(false, us, now, 2)
+	f.observe(true, us, now, 2)
+	if f.backoff != 0 || f.delay() != 0 || f.consume(now) {
+		t.Fatal("learned state after refresh")
 	}
 }

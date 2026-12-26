@@ -178,6 +178,25 @@ With the viewer disconnected, the controller reported 131,906 free DINTs before 
 
 The four routines matched the Studio 20.01 export after download. The baseline replay, all three 725-update replays on the new build and a separate 1,600-update replay on that build matched the reference program counter, block and scan counts, display data and final 64 KiB memory snapshots. All 400 browser draws matched the expected pixels. No guest, major or minor controller faults were reported.
 
+### Adaptive CIP polling
+
+These measurements isolate the viewer change on the installed 576-section ROM project at `51bb4a6`. The client still writes one button command, then starts reading while the PLC executes. A faster network can deliver that read too early. The [adaptive lead](design.md#fast-cip-mode) backs off after retries on comparable frames, then tries earlier reads in smaller increments. The packet format, ownership checks and one-command limit are unchanged.
+
+On the same dedicated physical L61/B, four 1,250-update runs alternated in the order adaptive, fixed, fixed, adaptive. The fixed client used a 5 ms lead. The table uses updates 560–1249 of each replay. Overhead is the elapsed time from sending input to receiving the display data, minus PLC `FrameUs`. Each combined video and command poll counts as one request.
+
+| Client | CIP requests | Requests/update | Two-request updates | Median overhead | Link updates/s | Link p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Adaptive 1 | 1,685 | 2.44 | 75.8% | 6.07 ms | 36.26 | 38.53 ms |
+| Fixed 1 | 2,142 | 3.10 | 15.9% | 7.35 ms | 35.21 | 38.18 ms |
+| Fixed 2 | 2,172 | 3.15 | 11.7% | 7.34 ms | 35.19 | 38.10 ms |
+| Adaptive 2 | 1,690 | 2.45 | 75.9% | 5.99 ms | 36.65 | 38.18 ms |
+
+The adaptive client used **21.8% fewer requests** over the same 1,380 gameplay updates. Average link throughput rose 3.6%. The p95 link interval changed little. On the shorter title updates (1–499), average throughput rose from 72.61 to 80.72 updates/s. Network latency varied between sessions, so compare the two clients within this experiment.
+
+A separate Chrome test ran fixed, adaptive, adaptive, fixed at the 60 FPS setting. Each run replayed 725 updates and then held Down for 100 more. The fixed client delivered 34.05 and 34.63 FPS. The adaptive client delivered 35.49 and 35.94 FPS, averaging **35.71 FPS** across runs. The 95th percentile between draws ranged from 34.8 to 36.7 ms across all four runs.
+
+All four long replays and all four browser setup replays matched the reference PC, block count, scan count, display bytes and final 64 KiB guest memory. All 400 browser frames matched the reference pixels. The physical controller reported zero major and minor faults.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

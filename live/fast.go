@@ -29,6 +29,7 @@ type fastCIP struct {
 	open           func() (bulkReader, error)
 	checked        time.Time
 	previous, last time.Duration
+	backoff        time.Duration
 }
 
 func (f *fastCIP) consume(now time.Time) bool {
@@ -40,26 +41,40 @@ func (f *fastCIP) consume(now time.Time) bool {
 	return age >= 0 && age < guardLifetime
 }
 
-// Start the read slightly before the predicted yield. Prefer an extra
-// poll to waiting through a transition on the next short frame.
+// Start the read while the controller is still working. A quick round trip
+// can reach it before publication, costing an entire additional request.
+const maxLead = 5 * time.Millisecond
+
 func (f *fastCIP) delay() time.Duration {
 	if f == nil {
 		return 0
 	}
-	return max(0, min(f.previous, f.last, 36*time.Millisecond)-5*time.Millisecond)
+	return min(31*time.Millisecond, max(0, min(f.previous, f.last)-maxLead+f.backoff))
 }
 
-func (f *fastCIP) observe(full bool, us int32, now time.Time) {
+func (f *fastCIP) observe(full bool, us int32, now time.Time, polls int) {
 	if f == nil {
 		return
 	}
 	if full || us <= 0 {
 		f.checked = time.Time{}
-		f.previous, f.last = 0, 0
+		f.previous, f.last, f.backoff = 0, 0, 0
 		return
 	}
+	elapsed := time.Duration(us) * time.Microsecond
+	predicted := min(f.previous, f.last)
+	// Only learn from comparable frames. A scene change or a capped wait
+	// tells us little about the network. Back off faster than we probe.
+	if predicted > 0 && f.delay() < 31*time.Millisecond &&
+		elapsed >= predicted-2*time.Millisecond && elapsed <= predicted+2*time.Millisecond {
+		if polls > 1 {
+			f.backoff = min(maxLead, f.backoff+500*time.Microsecond)
+		} else {
+			f.backoff = max(0, f.backoff-75*time.Microsecond)
+		}
+	}
 	f.checked = now
-	f.previous, f.last = f.last, time.Duration(us)*time.Microsecond
+	f.previous, f.last = f.last, elapsed
 }
 
 // The main connection participates in bulk reads. Up to three temporary

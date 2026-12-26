@@ -4,7 +4,7 @@ import unittest
 from collections import Counter
 
 from plcgb import aot, romcode, runtime
-from plcgb.ir import Branch, Expr, Store, mem
+from plcgb.ir import Branch, CopyOam, Expr, Store, mem
 from plcgb.logix import record_video
 from plcgb.model import Machine
 from plcgb.probe import cartridge
@@ -186,6 +186,47 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(
                 aot.defer_exits([flag, change, link]), [flag, change, link]
             )
+
+    def test_defer_register_expression_with_shared_inputs(self):
+        # A CP writes NZ, then reads it to determine carry. The register
+        # copy also reads A. It can stay before the guard while the flags
+        # move together, in order, to the exit.
+        diff = Store("GbNZ", Expr("-", "GbA", 3))
+        carry = Branch(
+            Expr("<", "GbNZ", 0), [Store("GbCarry", 1)], [Store("GbCarry", 0)]
+        )
+        copy = Store("GbB", "GbA")
+        test = Expr("<", "GbBatch", 7)
+        more = [Store("GbCarry", 0), Store("GbNZ", 1)]
+        original = [diff, carry, copy, Branch(test, more, [])]
+        optimized = aot.defer_exits(original)
+        self.assertEqual(optimized, [copy, Branch(test, more, [diff, carry])])
+        for batch in (6, 7):
+            for value in range(256):
+                state = {"GbBatch": batch, "GbA": value}
+                ref = state.copy()
+                for op in original:
+                    op.run(ref)
+                for op in optimized:
+                    op.run(state)
+                self.assertEqual(state, ref)
+
+    def test_defer_register_barriers(self):
+        test = Expr("<", "GbBatch", 7)
+        link = Branch(test, [Store("GbNZ", 1)], [])
+        save = Store("GbNZ", "GbA")
+        for first, middle in (
+            (save, Store(mem("GbNZ"), 0)),
+            (save, Store("GbA", 2)),
+            (save, Branch(test, [Store("GbA", 2)], [])),
+            (save, Store("GbNZ", mem(0xC000))),
+            (Store("GbNZ", "GbTmp"), CopyOam("GbA")),
+            (Store("GbNZ", mem(0xC000)), Store("GbB", 3)),
+        ):
+            actions = [first, middle, link]
+            optimized = aot.defer_exits(actions)
+            self.assertEqual(optimized[0], first)
+            self.assertNotIn(first, optimized[-1].no)
 
     def test_deferred_flags_and_exit_state(self):
         # CP 3, CP 5. The second compare overwrites the flags unless

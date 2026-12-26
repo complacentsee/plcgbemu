@@ -7,7 +7,7 @@ from functools import partial
 from . import decode as d
 from . import runtime as rt
 from .compiler import PAIRS, PC, A, extended, pair, set_pair
-from .ir import Branch, Expr, Store, mem
+from .ir import Branch, CopyOam, Expr, Store, mem
 from .model import Machine
 from .optimize import forward, prune, reads
 
@@ -26,6 +26,8 @@ class Block:
 
 def writes(actions, tag):
     for action in actions:
+        if isinstance(action, CopyOam) and tag in ("GbAddr", "GbTmp"):
+            return True
         if isinstance(action, Store) and action.target == tag:
             return True
         if isinstance(action, Branch) and (
@@ -166,7 +168,9 @@ def profile(rom, schedule, buttons, budget, *, rom_aot=False):
     # Only full sections had room for a successor during training. Their
     # outgoing edges describe a different ending PC from a shorter prefix.
     if shortened:
-        edges = Counter({edge: n for edge, n in edges.items() if edge[0] not in shortened})
+        edges = Counter(
+            {edge: n for edge, n in edges.items() if edge[0] not in shortened}
+        )
     ranked = sorted(
         counts, key=lambda pc: counts[pc] * candidates[pc].size, reverse=True
     )
@@ -185,7 +189,7 @@ def profile(rom, schedule, buttons, budget, *, rom_aot=False):
                 blocks[dst].direct_hits = other
                 if other >= 2:
                     scores[dst] = other * blocks[dst].size
-        for pc in sorted(scores, key=scores.get, reverse=True)[:len(blocks) // 8]:
+        for pc in sorted(scores, key=scores.get, reverse=True)[: len(blocks) // 8]:
             blocks[pc].side_entry = True
     return blocks
 
@@ -238,8 +242,8 @@ def touches(op):
 
 
 def exit_target(op):
-    """Only move literal assignments and register-only flag computations."""
-    if isinstance(op, Store) and isinstance(op.source, int):
+    """Return the sole register written by a movable computation."""
+    if isinstance(op, Store) and register_only(op.source):
         return op.target if isinstance(op.target, str) else None
     if isinstance(op, Branch) and len(op.yes) == len(op.no) == 1:
         left, right = op.yes[0], op.no[0]
@@ -279,7 +283,14 @@ def defer_exits(actions):
     keep, exit_only = [], []
     for op in reversed(actions[:-1]):
         tags = touches(op)
-        if exit_target(op) in dead and tags.isdisjoint(later):
+        target = exit_target(op)
+        # Reads may share an input. Only a write can invalidate it before
+        # the exit. Keep both read and write barriers on the destination.
+        if (
+            target in dead
+            and target not in later
+            and not any(writes(keep, tag) for tag in tags & later)
+        ):
             exit_only.append(op)
         else:
             keep.append(op)
@@ -293,7 +304,10 @@ def traces(blocks, capacity, *, rom_aot=False):
     for pc, first in blocks.items():
         if pc in linked:
             if first.side_entry:
-                yield pc, Block(first.size, [Store("GbSpan", first.size), *first.actions])
+                yield (
+                    pc,
+                    Block(first.size, [Store("GbSpan", first.size), *first.actions]),
+                )
             continue
         actions = list(first.actions)
         body = actions
@@ -343,7 +357,9 @@ def dispatch(blocks, pad, record, capacity, *, rom_aot=False):
             yield f"{indent}END_IF;"
             return
         if large:
-            entries = sorted(entries, key=lambda e: blocks[e[0]].direct_hits, reverse=True)
+            entries = sorted(
+                entries, key=lambda e: blocks[e[0]].direct_hits, reverse=True
+            )
         yield f"{indent}CASE GbPC OF"
         for pc, block in entries:
             yield f"{indent}    {pc}:"

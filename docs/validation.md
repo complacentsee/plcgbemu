@@ -197,6 +197,23 @@ A separate Chrome test ran fixed, adaptive, adaptive, fixed at the 60 FPS settin
 
 All four long replays and all four browser setup replays matched the reference PC, block count, scan count, display bytes and final 64 KiB guest memory. All 400 browser frames matched the reference pixels. The physical controller reported zero major and minor faults.
 
+### Register and flag assignments at trace exits
+
+The ROM optimizer can now move register computations to the path taken when two translated sections cannot run together. Instructions that only read a shared input can still execute before the guard. A write to that input, a use of the result or a memory read in the candidate computation prevents the move.
+
+On the 100 held-out gameplay updates (620–719), the offline model counted 52,427 writes to `GbNZ`, `GbNH` and `GbCarry`, down from 59,783 at `51bb4a6` (12.3%). The number of ST instructions reported by `acd_go` stayed at 21,840. This changes which statements execute when a link succeeds.
+
+Six paced L61 emulator runs per build used the same 576-section profile and 725-update replay, with each build going first in three pairs. The table shows medians of per-run statistics over updates 560–719. The p95 uses nearest rank.
+
+| Build | Median PLC | Mean PLC | p95 PLC | Range of run medians |
+| --- | ---: | ---: | ---: | ---: |
+| Prior ROM build | 3.917 ms | 4.459 ms | 7.369 ms | 3.708–5.344 ms |
+| Deferred register computations | 3.852 ms | 4.364 ms | 6.824 ms | 3.768–5.274 ms |
+
+Run-to-run variation was larger than the difference in medians. These samples establish fewer flag assignments, with no clear timing gain. The physical CIP results above used the prior PLC build throughout.
+
+All 327 entry points matched the unsimplified chains in 128 randomized states each. Orbit, Orbit Tall and Frost matched at one and 16 blocks per scan. The project passed ACD round trip and Studio 20.01 export checks. All 12 emulated replays and an alternate 1,600-update replay matched the reference without faults. The new build also matched all 65,536 guest memory bytes over CIP after fresh startup and after reset.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

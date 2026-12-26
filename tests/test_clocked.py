@@ -221,7 +221,7 @@ class ClockTests(unittest.TestCase):
             {"GbSerial": 1},
             {"GbReload": 1},
             {"GbDma": 2},
-            {"GbLine": 32, "GbDot": 64, "GbMode": 2},
+            {"GbLine": 32, "GbDot": 72, "GbMode": 2},
             {"GbLine": 32, "GbDot": 244, "GbMode": 3, "GbBlank": 252},
             {"GbDot": 0},
             {"GbDot": 452, "GbLine": 143, "GbMode": 0},
@@ -257,6 +257,98 @@ class ClockTests(unittest.TestCase):
                             advance(full, stride // 4)
                             elapsed += stride
                             idle_cost.check_boundary(full, quick, elapsed)
+
+    def test_halted_sprite_batches_cover_every_entry_once(self):
+        # Check scratch too. Frame-boundary comparisons deliberately omit
+        # this state, which determines when drawing will finish on this line.
+        for bit in (0, 8, 32, 128):
+            for size in (8, 16):
+                full = machine()
+                quick = machine(skip_idle=True)
+                for m in (full, quick):
+                    m.state.update(
+                        GbLine=32,
+                        GbDot=0,
+                        GbMode=2,
+                        GbHalted=1,
+                        GbTimerBit=bit,
+                        GbPhase=12,
+                        GbClockHigh=12 & bit,
+                    )
+                    m.mem[0xFF40] = 0x93 if size == 8 else 0x97
+                    m.mem[0xFF43] = 3
+                    m.mem[0xFF44] = 32
+                    # First and last pairs, a tall sprite, a shared tile,
+                    # and a tempting 41st entry outside OAM.
+                    for index, y, x in (
+                        (0, 48, 4),
+                        (2, 36, 25),
+                        (17, 48, 4),
+                        (38, 48, 168),
+                        (39, 48, 86),
+                        (40, 48, 55),
+                    ):
+                        start = 0xFE00 + 4 * index
+                        m.mem[start : start + 2] = bytes((y, x))
+                strides = []
+                while quick.state["GbDot"] < 84:
+                    ref = deepcopy(quick.state)
+                    for action in quick.actions:
+                        action.run(ref)
+                    advance(quick, 1)
+                    self.assertEqual(quick.state, ref)
+                    stride = quick.state["GbStride"]
+                    self.assertGreaterEqual(stride, 4)
+                    strides.append(stride)
+                    advance(full, stride // 4)
+                    idle_cost.check_boundary(full, quick, len(strides))
+                    for tag in idle_cost.OAM_SCRATCH:
+                        self.assertEqual(quick.state[tag], full.state[tag], (bit, size, tag))
+                self.assertEqual(quick.state["GbMode"], 3)
+                self.assertEqual(quick.state["GbSprites"], 4 if size == 8 else 5)
+                if bit in (0, 128):
+                    self.assertEqual(strides, [4, 80])
+
+    def test_sprite_limit_counts_offscreen_objects_before_visible_ones(self):
+        m = machine(skip_idle=True)
+        m.state.update(GbLine=0, GbDot=0, GbMode=2, GbHalted=1)
+        m.mem[0xFF40] = 0x93
+        m.mem[0xFE00:0xFE28] = bytes((16, 168, 0, 0)) * 10
+        m.mem[0xFE28:0xFE2A] = bytes((16, 8))
+        advance(m, 2)
+        self.assertEqual(m.state["GbSprites"], 10)
+        self.assertEqual(m.state["GbPenalty"], 0)
+        self.assertEqual(m.state["GbBlank"], 252)
+
+    def test_mode_two_keeps_dma_and_stat_wake_timed(self):
+        for changes in ({"GbDma": 80}, {"GbSerial": 1}, {"GbReload": 1}):
+            self.check_stride("76", 4, GbLine=5, GbMode=2, GbDot=8, GbHalted=1, **changes)
+        # A pending mode-2 interrupt wakes HALT before any search shortcut.
+        m = machine("04", skip_idle=True)
+        m.state.update(GbLine=5, GbMode=2, GbDot=4, GbHalted=1)
+        m.mem[0xFFFF] = m.mem[0xFF0F] = 2
+        advance(m, 1)
+        self.assertEqual((m.state["GbDot"], m.state["GbB"]), (8, 1))
+        self.assertFalse(m.state["GbHalted"])
+
+    def test_sprite_search_precedes_instruction_store(self):
+        # LDH (LCDC),A disables sprites at dot 16. Entries 2..7 must
+        # still be searched, and entries from then on must be ignored.
+        full = machine("e0 40")
+        quick = machine("e0 40", skip_idle=True)
+        for m in (full, quick):
+            m.state.update(GbLine=0, GbDot=4, GbMode=2, GbA=0x91)
+            m.mem[0xFF40] = 0x93
+            m.mem[0xFE08:0xFE28] = bytes((16, 12, 0, 0)) * 8
+        advance(quick, 1)
+        advance(full, 3)
+        self.assertEqual(quick.state["GbStride"], 12)
+        self.assertEqual(quick.state["GbSprites"], 6)
+        self.assertEqual(quick.mem[0xFF40], 0x91)
+        idle_cost.check_boundary(full, quick, 0)
+        for tag in idle_cost.OAM_SCRATCH:
+            self.assertEqual(full.state[tag], quick.state[tag], tag)
+        self.check_stride("fa 04 ff", 16, GbLine=32, GbMode=2, GbDot=68)
 
     def test_halt_stops_before_timer_edges_and_at_display_events(self):
         self.check_stride("76", 56, GbHalted=1)

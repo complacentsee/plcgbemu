@@ -94,6 +94,23 @@ class Branch:
 
 
 @dataclass
+class While:
+    cond: Expr
+    body: list
+
+    def run(self, state):
+        while value(self.cond, state):
+            for action in self.body:
+                action.run(state)
+
+    def st(self, pad, after_write=None, *, bulk_dma=False):
+        yield f"{pad}WHILE {self.cond} DO"
+        for action in self.body:
+            yield from action.st(pad + "    ", after_write, bulk_dma=bulk_dma)
+        yield pad + "END_WHILE;"
+
+
+@dataclass
 class CopyOam:
     """One bounded transfer. GbAddr and GbTmp are instruction-local scratch."""
 

@@ -7,7 +7,7 @@ cartridge-specific tables are always data read through the state argument.
 from functools import lru_cache
 
 from . import cycle, runtime
-from .ir import Branch, Store
+from .ir import Branch, Store, While
 
 OPERATORS = {
     "+": "+",
@@ -49,6 +49,9 @@ def statements(actions, pad):
             if action.no:
                 yield pad + "else:"
                 yield from statements(action.no, pad + " ")
+        elif isinstance(action, While):
+            yield f"{pad}while {expression(action.cond)}:"
+            yield from statements(action.body, pad + " ")
         elif isinstance(action, runtime.Case):
             yield f"{pad}match {expression(action.key)}:"
             for key, arm in action.arms.items():

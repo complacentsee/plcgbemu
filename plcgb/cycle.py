@@ -10,7 +10,7 @@ from functools import lru_cache
 from . import decode as d
 from . import runtime as rt
 from .compiler import CY, NH, NZ, PAIRS, PC, SP, A, bit, bus, high, mask, pair, set_pair
-from .ir import Branch, mem
+from .ir import Branch, While, mem
 from .ir import Expr as E
 from .ir import Store as S
 
@@ -219,56 +219,71 @@ def capture():
     ]
 
 
-def scan_objects():
-    # Mode 2 inspects two OAM entries per M-cycle. Each of the first ten
-    # intersecting objects costs six dots, plus the wait for its BG tile
-    # fetch on the first use of that tile. Offscreen objects still count.
-    actions = [Branch(eq(DOT, 4), [S("GbSprites", 0), S("GbObjTiles", 0), S("GbPenalty", 0)], [])]
-    for offset in (0, 4):
-        addr = E("+", 0xFE00 - 8 + offset, E("*", DOT, 2))
-        height = E("+", 8, E("*", mask(LCD, 4), 2))
-        actions.append(
-            Branch(
-                both(ne(mask(LCD, 2), 0), E("<", "GbSprites", 10)),
-                [
-                    S("GbObjY", E("-", E("+", LINE, 16), mem(addr))),
-                    Branch(
-                        both(E(">", "GbObjY", -1), E("<", "GbObjY", height)),
-                        [
-                            inc("GbSprites"),
-                            S("GbObjX", mem(E("+", addr, 1))),
-                            Branch(
-                                E("<", "GbObjX", 168),
-                                [
-                                    inc("GbPenalty", 6),
-                                    inc("GbObjX", mask(mem(0xFF43), 7)),
-                                    S(
-                                        "GbTileMask",
-                                        E("table", E("/", mask("GbObjX", 248), 8), "GbTileBits"),
-                                    ),
-                                    Branch(
-                                        eq(both("GbObjTiles", "GbTileMask"), 0),
-                                        [
-                                            S("GbObjTiles", either("GbObjTiles", "GbTileMask")),
-                                            Branch(
-                                                E("<", mask("GbObjX", 7), 5),
-                                                [inc("GbPenalty", E("-", 5, mask("GbObjX", 7)))],
-                                                [],
-                                            ),
-                                        ],
-                                        [],
-                                    ),
-                                ],
-                                [],
-                            ),
-                        ],
-                        [],
-                    ),
-                ],
-                [],
-            )
-        )
-    return actions
+def scan_object(addr):
+    # Each of the first ten intersecting objects costs six dots, plus
+    # the wait for its BG tile on first use. Offscreen objects still count.
+    height = E("+", 8, E("*", mask(LCD, 4), 2))
+    return [
+        S("GbObjY", E("-", E("+", LINE, 16), mem(addr))),
+        Branch(
+            both(E(">", "GbObjY", -1), E("<", "GbObjY", height)),
+            [
+                inc("GbSprites"),
+                S("GbObjX", mem(E("+", addr, 1))),
+                Branch(
+                    E("<", "GbObjX", 168),
+                    [
+                        inc("GbPenalty", 6),
+                        inc("GbObjX", mask(mem(0xFF43), 7)),
+                        S(
+                            "GbTileMask",
+                            E("table", E("/", mask("GbObjX", 248), 8), "GbTileBits"),
+                        ),
+                        Branch(
+                            eq(both("GbObjTiles", "GbTileMask"), 0),
+                            [
+                                S("GbObjTiles", either("GbObjTiles", "GbTileMask")),
+                                Branch(
+                                    E("<", mask("GbObjX", 7), 5),
+                                    [inc("GbPenalty", E("-", 5, mask("GbObjX", 7)))],
+                                    [],
+                                ),
+                            ],
+                            [],
+                        ),
+                    ],
+                    [],
+                ),
+            ],
+            [],
+        ),
+    ]
+
+
+def scan_objects(stride=4):
+    # Mode 2 inspects two OAM entries per M-cycle. The first tick always
+    # runs alone so that the LCD coincidence and window checks stay timed.
+    reset = Branch(eq(DOT, 4), [S("GbSprites", 0), S("GbObjTiles", 0), S("GbPenalty", 0)], [])
+    enabled = ne(mask(LCD, 2), 0)
+    space = E("<", "GbSprites", 10)
+    if stride == 4:
+        actions = [reset]
+        for offset in (0, 4):
+            addr = E("+", 0xFE00 - 8 + offset, E("*", DOT, 2))
+            actions.append(Branch(both(enabled, space), scan_object(addr), []))
+        return actions
+
+    # DOT is the end of this dispatch. At dot 84 the LCD also enters
+    # mode 3, so clamp the exclusive end *after* finding the start.
+    # At most 40 iterations, each visiting one four-byte sprite record.
+    addr, end = "GbOamAddr", "GbOamEnd"
+    search = [
+        S(end, E("+", 0xFE00, E("*", DOT, 2))),
+        S(addr, E("-", end, E("*", stride, 2))),
+        Branch(E(">", end, 0xFEA0), [S(end, 0xFEA0)], []),
+        While(both(E("<", addr, end), space), [*scan_object(addr), inc(addr, 4)]),
+    ]
+    return [reset, Branch(enabled, search, [])]
 
 
 def lcd_clock(stride=4):
@@ -295,7 +310,9 @@ def lcd_clock(stride=4):
                 Branch(
                     E("<", LINE, 144),
                     [
-                        Branch(rt.within(DOT, 4, 81), scan_objects(), []),
+                        Branch(
+                            rt.within(DOT, 4, 81 if stride == 4 else 85), scan_objects(stride), []
+                        ),
                         Branch(
                             eq(DOT, 4),
                             [*stat_edge(), Branch(eq(LY, mem(0xFF4A)), [S("GbWyHit", 1)], [])],
@@ -834,10 +851,9 @@ def timer_limit():
 def halt_stride():
     """Stop at the next display event or just before a timer transition."""
     stride = "GbStride"
-    # Keep the first mode-2 tick, every active sprite search, and LY's
-    # early reset on line 153. The last tick still runs normal LCD logic.
-    done = either(eq(mask(LCD, 2), 0), E(">", "GbSprites", 9))
-    oam = [Branch(both(ne(DOT, 0), done), [S(stride, E("-", 84, DOT))], [])]
+    # Keep the first mode-2 tick and the early LY reset on line 153.
+    # lcd_clock scans all intervening objects before it enters mode 3.
+    oam = [Branch(ne(DOT, 0), [S(stride, E("-", 84, DOT))], [])]
     line_end = [
         S(stride, E("-", 456, DOT)),
         Branch(both(eq(LINE, 153), eq(DOT, 0)), [S(stride, 4)], []),
@@ -868,9 +884,11 @@ def instruction_stride():
     stride = "GbStride"
     end = E("+", DOT, WAIT)
     busy = either("GbReload", either("GbDma", "GbSerial"))
-    # During mode 2 OAM search observes every cycle. During drawing stop
-    # at HBlank. On the last VBlank line LY changes at dot four.
-    visible = both(E(">", DOT, 83), either(ne(MODE, 3), E("<", end, "GbBlank")))
+    # OAM sees the pre-retirement bytes through dot 80. We can land on
+    # dot 84 but cannot skip over it, HBlank or the early LY change.
+    search = both(ne(DOT, 0), E("<", end, 85))
+    drawing = both(E(">", DOT, 83), either(ne(MODE, 3), E("<", end, "GbBlank")))
+    visible = either(search, drawing)
     blank = both(E(">", LINE, 143), either(ne(LINE, 153), ne(DOT, 0)))
     display_on = both(E("<", end, 457), either(visible, blank))
     display_off = both(eq(mask(LCD, 128), 0), E("<", E("+", "GbFrameDots", WAIT), 70225))

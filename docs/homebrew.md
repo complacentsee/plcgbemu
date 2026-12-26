@@ -82,15 +82,15 @@ The seven clocked projects compiled and exported with zero dangling references. 
 
 Run `python3 -m tools.homebrew /path/to/cartridges --clocked --skip-idle`. Both optimized decoders also run against the four-dot reference. The check compares guest memory, CPU and device state and the raster at every update. It ignores temporary values discarded after OAM search. Scan totals below exclude three warmup requests per game. They measure work in the model.
 
-| Cartridge | Reference scans | Row skipping only | Current scans | Reduction vs reference |
-|---|---:|---:|---:|---:|
-| Pong | 82,800 | 6,600 | 2,400 | 97.1% |
-| GB Bugs | 82,849 | 15,057 | 7,421 | 91.0% |
-| DMG-Snake | 82,800 | 81,789 | 19,586 | 76.3% |
-| Helicopter | 82,800 | 8,864 | 4,153 | 95.0% |
-| Tic-Tac-Toe | 82,845 | 7,155 | 1,991 | 97.6% |
-| Snake | 82,800 | 82,800 | 17,401 | 79.0% |
-| Pocket Patrick | 82,826 | 8,286 | 2,375 | 97.1% |
+| Cartridge | Reference scans | Row skipping only | Before sprite batching | Current scans | Reduction vs reference |
+|---|---:|---:|---:|---:|---:|
+| Pong | 82,800 | 6,600 | 2,400 | 2,341 | 97.2% |
+| GB Bugs | 82,849 | 15,057 | 7,421 | 6,757 | 91.8% |
+| DMG-Snake | 82,800 | 81,789 | 19,586 | 18,395 | 77.8% |
+| Helicopter | 82,800 | 8,864 | 4,153 | 3,970 | 95.2% |
+| Tic-Tac-Toe | 82,845 | 7,155 | 1,991 | 1,984 | 97.6% |
+| Snake | 82,800 | 82,800 | 17,401 | 4,800 | 94.2% |
+| Pocket Patrick | 82,826 | 8,286 | 2,375 | 2,249 | 97.3% |
 
 ## Measured agreement
 

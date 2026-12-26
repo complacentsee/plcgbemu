@@ -24,10 +24,10 @@ The current scheduler matched the four-dot reference at all 733 boundaries on el
 
 | Updates | Reference median scans | Row skipping only | Current median scans | Previous slots | Current slots |
 |---|---:|---:|---:|---:|---:|
-| Static screen, 12–51 | 138 | 11 | 6 | 55,875 | 29,893 |
-| Gameplay, 568–727 | 138 | 26 | 15 | 560,890 | 312,874 |
+| Static screen, 12–51 | 138 | 11 | 6 | 55,875 | 29,572 |
+| Gameplay, 568–727 | 138 | 26 | 13 | 560,890 | 281,238 |
 
-Combining instruction cycles and shorter HALT waits reduced total dispatch slots from 1,868,729 to 1,055,110 over the full replay. The current build still needs physical timing measurements. A scan count alone cannot predict hardware FPS. See also the [seven homebrew replays](homebrew.md#idle-skipping).
+Combining instruction cycles and shorter HALT waits reduced total dispatch slots from 1,868,729 to 1,055,110 over the full replay. Batching sprite searches reduced that to 999,722. During the gameplay sample alone, the last change cut median scans from 15 to 13. The current build still needs physical timing measurements. A scan count alone cannot predict hardware FPS. See also the [seven homebrew replays](homebrew.md#idle-skipping).
 
 Run the paired offline measurement with a local cartridge. It includes startup as update zero and defaults to 51 additional released inputs. Pass `--keys` or `--buttons` for a longer replay.
 
@@ -47,6 +47,22 @@ The input sequence starts with update zero at reset. Press Start on updates 24�
 | Batching before the next timer edge | 3,950 | 51 | 283.68 | 306.17 | 3.23 |
 
 Across these movement inputs, the revised scheduler used 28.7% fewer scans. Throughput including CIP rose 14.7% in this pair of runs. The emulator shares host resources, so the scan counts are more reproducible than elapsed times. The throughput figure excludes model verification and rendering.
+
+### Sprite search during HALT
+
+The same movement inputs at updates 84–159 used 501,724 dispatch slots at `921c729`. Of those, 150,847 started with the CPU halted in mode 2. Batching the sprite search reduced that count to 18,447. Allowing eligible active instructions to cover the same search interval saved another 34,314 dispatches. The combined result was 335,010 slots and 2,657 scans, down 33.2% and 32.7% respectively.
+
+Studio 20.01 exported the updated project unchanged and downloaded it to a temporary emulated L61/B. Its user-memory pool reported 259,909 DINTs in use and 264,379 free. The sprite build and the previous build produced identical PCs and display hashes for all 160 commands. Each also matched its own model on block and scan counts, display bytes and all 432 raster words.
+
+The following three runs used the same movement sample and paced emulator, in the order shown. All three completed without controller faults.
+
+| Updates 84–159 | Median scans | Median controller ms | Median bridge ms | Updates/s |
+|---|---:|---:|---:|---:|
+| Sprite batching during other validation jobs | 33.5 | 428.10 | 461.54 | 2.16 |
+| Previous build, control run | 51 | 287.19 | 309.84 | 2.99 |
+| Sprite batching, repeat run | 33.5 | 265.40 | 287.77 | 3.40 |
+
+The repeat run delivered 13.7% more updates per second than the control using unrounded timings. Host load varied across runs, so this pair cannot establish a hardware speedup. The sprite runs used identical block and scan counts on every update.
 
 Offline, the two optimized decoders agreed across 320 updates. Both also matched the four-dot reference on elapsed dots and guest state, including the selected bank. Against PyBoy with audio disabled, 302 of 319 comparable screens matched exactly using the previous snapshot for each completed reference display. Eight differences fell within startup and the title transition through update 40. Nine later differences were confined to the top 15 rows. This checks early gameplay only.
 

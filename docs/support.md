@@ -24,9 +24,11 @@ The whole-row shortcut advances one scanline at a time between late HBlank inter
 
 The shortcut requires no pending enabled interrupt, outstanding instruction, delayed EI, HALT bug, timer activity, reload, serial transfer, DMA or STAT interrupt source. It stops before VBlank. The shortcut recognizes instructions and state independently of the cartridge name and ROM address.
 
-For shorter waits, a halted CPU advances to the next display event or the tick before a timer transition. Active sprite searches, DMA, serial transfers and timer reloads keep their individual ticks. The normal clock logic handles interrupt arrival and wake-up.
+For shorter waits, a halted CPU advances to the next display event or the tick before a timer transition. DMA, serial transfers and timer reloads keep their individual ticks. The normal clock logic handles interrupt arrival and wake-up.
 
 The same option combines instruction cycles when the display has no intervening event. After sampling the first tick, the scheduler checks how many dots remain before the selected divider bit changes. It combines the rest of the instruction only when it can finish before that transition. A pending timer reload always takes individual ticks. The scheduler can combine both bytes of a complete stack operation in work RAM or high RAM. Mapped or partially completed stack transfers keep their individual bus cycles. A two-byte store of SP always stops for the first write. The scheduler never combines consecutive instructions on this path.
+
+During sprite search the first four dots still run separately for STAT and window timing. Later HALT waits and eligible instructions can cover multiple four-dot ticks. A bounded loop visits the corresponding OAM entries in order before the last tick’s CPU access. It stops at the tenth intersecting sprite, including sprites clipped horizontally, or at the end of the 40-entry table. A batch reaching dot 84 finishes the search before computing the line’s drawing time. A timer edge can split the search without restarting it.
 
 The model accelerates the fixed instruction and device logic from the same intermediate representation used for Structured Text. ROM bytes are data. The clocked live viewer reads the read-only `GbRaster` tag in four 108-DINT chunks, then checks that the command is still complete. Use `--clocked` on both the build and live commands. The extra reads and command checks count toward CIP requests. Existing projects and viewers use the original packet layout by default.
 

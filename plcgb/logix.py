@@ -350,6 +350,8 @@ def project(
         if skip_idle:
             tag(local, "GbStride")
             tag(local, "GbIdleAddr")
+            tag(local, "GbOamAddr")
+            tag(local, "GbOamEnd")
         tag(tags, "GbRaster", "Read Only", 432)
         for name in cycle.TAGS:
             tag(local, name)

@@ -120,8 +120,11 @@ def reference(rom, folder):
     cart.write_bytes(rom)
     # Original entry shim. Initialize the modeled registers and LCD, then unmap.
     boot = bytearray(256)
+    # A is FF after setting the sprite palettes. ADD A,1 sets Z/H/C.
+    # XOR A plus NOP sets Z alone in the same eight clocks.
+    flags = "c6 01" if rom[0x14D] else "af 00"
     init = bytes.fromhex(
-        "31 fe ff 01 13 00 11 d8 00 21 4d 01 af 37 3e ff e0 48 e0 49 3e fc e0 47 3e 91 e0 40 c3 fc 00"
+        f"31 fe ff 01 13 00 11 d8 00 21 4d 01 3e ff e0 48 e0 49 {flags} 3e fc e0 47 3e 91 e0 40 c3 fc 00"
     )
     boot[: len(init)] = init
     boot[252:] = bytes.fromhex("3e 01 e0 50")

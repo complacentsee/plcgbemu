@@ -14,11 +14,15 @@ RESET = {
     "GbE": 216,
     "GbH": 1,
     "GbL": 77,
-    "GbCarry": 1,
     "GbSP": 65534,
     "GbPC": ENTRY,
 }
 IO = {0xFF00: 0, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
+
+
+def reset_registers(checksum):
+    # On DMG the final header addition leaves H and C set together.
+    return dict(RESET, GbNH=32 if checksum else 0, GbCarry=int(bool(checksum)))
 
 
 class Machine:
@@ -36,7 +40,7 @@ class Machine:
         else:
             self.code = compile_rom(rom, eager_flags=eager_flags)
         self.state = dict.fromkeys(SCALARS, 0)
-        self.state.update(RESET)
+        self.state.update(reset_registers(rom[0x14D]))
         if runtime:
             self.state.update(dict.fromkeys(engine.TAGS, 0))
             if rom_aot:

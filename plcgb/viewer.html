@@ -16,6 +16,10 @@ small,#source,footer,.row{font:12px var(--mono);letter-spacing:1px;color:var(--d
 #source{display:flex;align-items:center;gap:9px}
 #source:before{content:'';background:#aad98c;width:8px;height:8px;border-radius:100%;box-shadow:0 0 10px #aad98c77}
 .failed #source:before{background:#ff7769;box-shadow:none}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 20px}
+nav a{padding:8px 11px;border-radius:6px;color:var(--ink);background:#263234;text-decoration:none;font-size:13px}
+nav a:hover,nav a:focus-visible{outline:1px solid #aad98c}
+nav a[aria-current]{background:#aad98c;color:#11191b;font-weight:650}
 .layout{display:grid;grid-template-columns: minmax(0,526px) 1fr;gap:28px}
 section{padding:22px;border:1px solid #455454;background:#263234;border-radius:14px 14px 34px 14px;align-self:start}
 canvas{display:block;width:100%;aspect-ratio:10/9;image-rendering:pixelated;box-shadow:0 0 0 7px #101719;background:#c9dfa0}
@@ -48,11 +52,20 @@ button:disabled{opacity:.55;cursor:default}
 @media(max-width:360px){.pad{gap:10px}}
 p{font-size:13px;color:#a8babc;margin:0;line-height:1.6}
 .failed p{color:#ff9e90}
+details{margin-top:18px;border-top:1px solid var(--line);padding-top:13px}
+summary{font:600 14px system-ui;cursor:pointer;color:#aad98c}
+details p{margin:12px 0}
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:13px var(--mono);text-align:right;white-space:nowrap}
+th,td{padding:8px;border-bottom:1px solid var(--line)}
+th:first-child{text-align:left}
+thead th{color:var(--dim)}
 footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;letter-spacing:0}
 @media(max-width:760px){main{max-width:500px;padding:12px 0}.layout{display:flex;flex-direction:column;gap:12px}section{width:100%;padding:15px}header{margin-bottom:14px;padding-bottom:10px}.stats{grid-template-columns:repeat(3,1fr);gap:12px 4px;padding:12px 0}.stats div{gap:4px}b{font-size:clamp(12px,3.6vw,17px)}small,footer{font-size:10px;letter-spacing:0}aside{gap:12px}footer{margin-top:12px}}
 </style>
 <main>
 <header><h1>PLC<span>GB</span>emu</h1><div id="source">OFFLINE MODEL</div></header>
+<!--games-->
 <div class="layout">
 <section><canvas width="160" height="144" aria-label="Monochrome game display"></canvas></section>
 <aside>
@@ -89,14 +102,16 @@ footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;letter-
 <button id="pause">Play</button><button id="step">Step</button><button id="reset">Reset</button>
 </div>
 </div>
-<p id="message" role="status">Arrow keys move. Z / X press A / B. Shift selects, Enter starts. Space plays or pauses.</p>
+<p id="message" role="status"><!--hint-->Arrow keys move. Z / X press A / B. Shift selects, Enter starts. Space plays or pauses.</p>
 </aside>
 </div>
+<!--matrix-->
 <footer><span>160 × 144 &nbsp; / &nbsp; 4 shades</span><span id="transfer">Local model</span></footer>
 </main>
 <script>
 const el=id=>document.getElementById(id);
 const live=el('source').textContent==='LIVE CIP';
+const library=document.querySelector('nav[data-route]')?.dataset?.route;
 const ctx=document.querySelector('canvas').getContext('2d',{alpha:false});
 const image=ctx.createImageData(160,144);
 const words=new Uint32Array(image.data.buffer);
@@ -148,7 +163,7 @@ window.onkeydown=e=>{
 };
 window.onkeyup=e=>press(e.code,false);
 window.onblur=()=>{pending=0;Object.keys(keys).forEach(key=>press(key,false))};
-document.onvisibilitychange=()=>{if(document.hidden&&live&&!failed)pause(true)};
+document.onvisibilitychange=()=>{if(document.hidden&&(live||library)&&!failed)pause(true)};
 for(const button of document.querySelectorAll('[data-key]')){
  button.onpointerdown=e=>{button.setPointerCapture(e.pointerId);press(button.dataset.key,true)};
  button.onlostpointercapture=()=>press(button.dataset.key,false);
@@ -168,8 +183,18 @@ async function loop(){
    const headers=command?{'If-Match':command}:{};
    const buttons=path==='/step'?(mask|pending):0;
    if(path!=='/snapshot')pending=0;
-   const res=await fetch(path,{method:'POST',headers,body:new Uint8Array([buttons])});
-   if(!res.ok)throw Error(res.statusText);
+   const res=await fetch((library||'')+path,{method:'POST',headers,body:new Uint8Array([buttons])});
+   if(!res.ok){
+    if(library&&res.status===422){
+     pause(true);
+     el('state').textContent='STOPPED';
+     el('message').textContent=res.statusText+'. Reset to restart this cartridge.';
+     el('pause').disabled=el('step').disabled=true;
+     el('reset').onclick=()=>window.location.reload();
+     return;
+    }
+    throw Error(res.statusText);
+   }
    const data=new Uint8Array(await res.arrayBuffer());
    if(data.length!==160*144)throw Error('Incomplete frame');
    for(let i=0;i<data.length;i++)words[i]=palette[data[i]];

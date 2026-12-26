@@ -194,17 +194,78 @@ def check_baseline(case, result):
         raise AssertionError("model screen sequence changed, review before rebasing")
 
 
+PICKER = {
+    "gb-pong": ("Pong", "Move the left paddle with ↑ and ↓. Enter toggles the game pause."),
+    "gb-tictactoe": (
+        "Tic-Tac-Toe",
+        "Wait for the title to fade in. ↑ or ↓ chooses a mode. Enter confirms and Z places a mark.",
+    ),
+    "DMG-Snake": ("DMG-Snake", "Press an arrow to start moving, then steer to the food."),
+    "GB-BUGS": (
+        "GB Bugs",
+        "Start is held on reset. Move with the arrows and use Z to fire. Reset after a collision if the guest stops.",
+    ),
+    "gameboy-helicopter": (
+        "Helicopter",
+        "Tap Z for lift. Steer left or right. Building timing is approximate.",
+    ),
+    "snake-game-gameboy": (
+        "Snake",
+        "Steer the moving sprite to the fruit. Reset if it leaves the display.",
+    ),
+    "pocket-patrick": (
+        "Pocket Patrick",
+        "Wait for the title. Enter starts a puzzle. Choose a square with the arrows and press Z to move.",
+    ),
+}
+
+
+def schedule_for(game):
+    return Schedule(16, 1280) if game == "GB-BUGS" else Schedule()
+
+
+def library(directory, cases):
+    from plcgb.viewer import Cartridge
+
+    return {
+        game: Cartridge(
+            title,
+            hint,
+            read_cart(directory, cases[game]),
+            schedule_for(game),
+            reset_keys=128 if game == "GB-BUGS" else 0,
+            matches=tuple(
+                cases[game]["minimum"][k] for k in ("gameplay", "pixels", "memory", "registers")
+            ),
+        )
+        for game, (title, hint) in PICKER.items()
+        if game in cases
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--game", action="append", help="upstream repository name, repeatable")
     parser.add_argument("--acd", help="also mint, export and check buffered L61 projects")
+    parser.add_argument("--play", action="store_true", help="open a loopback ROM-AOT game library")
+    parser.add_argument("--port", type=int, default=8861)
     args = parser.parse_args()
     cases = json.loads((ROOT / "tools/homebrew.json").read_text())
     cases = {name.split("/")[1]: case for name, case in cases.items()}
     games = args.game or cases
     if set(games) - cases.keys():
         parser.error("unknown game")
+    if args.play:
+        from plcgb.viewer import serve
+
+        if args.acd or not 0 <= args.port <= 65535:
+            parser.error("play requires a valid port and no --acd")
+        try:
+            carts = library(args.directory, {k: cases[k] for k in games})
+            return serve(None, args.port, games=carts)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     failures = []
     for game in games:
         case = cases[game]
@@ -212,7 +273,7 @@ def main():
             rom = read_cart(args.directory, case)
             target = load(ROOT / "profiles/l61-v20-live.json")
             if game == "GB-BUGS":
-                target = replace(target, schedule=Schedule(16, 1280))
+                target = replace(target, schedule=schedule_for(game))
             with TemporaryDirectory() as temp:
                 result = replay(game, rom, target.schedule, Path(temp))
             print(game, json.dumps(result, sort_keys=True), flush=True)

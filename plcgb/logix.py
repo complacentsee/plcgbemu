@@ -9,7 +9,7 @@ from . import runtime as engine
 from .compiler import SCALARS, compile_rom
 from .decode import TIMER
 from .ir import Expr
-from .model import IO, RESET
+from .model import IO, reset_registers
 from .target import DEFAULT
 
 PUBLIC = (
@@ -97,7 +97,8 @@ def dispatch(code, banked=False, buffered=False):
     yield "END_CASE;"
 
 
-def reset_lines(banked=False, timed=False, preloaded=False, buffered=False):
+def reset_lines(banked=False, timed=False, preloaded=False, buffered=False, checksum=0):
+    registers = reset_registers(checksum)
     if timed:
         for name in timer.TAGS:
             yield f"{name} := 0;"
@@ -111,7 +112,7 @@ def reset_lines(banked=False, timed=False, preloaded=False, buffered=False):
         yield "GbVideo[2] := 0;"
         yield f"GbVideo[{VIDEO_END}] := 0;"
     for key in dict.fromkeys((*PUBLIC, *SCALARS, *WORK, "GbCommand")):
-        initial = 32768 if preloaded and key == "GbInit" else RESET.get(key, 0)
+        initial = 32768 if preloaded and key == "GbInit" else registers.get(key, 0)
         yield f"{key} := {initial};"
 
 
@@ -357,7 +358,7 @@ def project(
     for name, lines in [
         (
             "BeginRun",
-            list(reset_lines(banked, timed, preloaded=rom_aot, buffered=buffered))
+            list(reset_lines(banked, timed, preloaded=rom_aot, buffered=buffered, checksum=rom[0x14D]))
             + (
                 ["GbPhase := 0;", "GbTicks := 0;", "GbJoy := 0;", "GbRam := 0;", "GbTimer := 0;"]
                 if runtime else []

@@ -25,7 +25,11 @@ Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/fros
 
 ## Try runtime dispatch
 
-The [homebrew compatibility suite](docs/homebrew.md) covers seven games, with separate measurements for rendered pixels, gameplay state, memory and registers.
+[Play seven homebrew games](docs/homebrew.md) in the offline viewer with locally supplied cartridges. The [support matrix](docs/support.md) covers CPU, graphics, interrupts and cartridge support, including Mooneye and DMG Acid2 results.
+
+```sh
+python3 -m tools.homebrew /path/to/cartridges --play
+```
 
 For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
 

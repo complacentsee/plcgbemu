@@ -32,6 +32,23 @@ For the two assembly builds, run these commands with RGBDS 0.5.2 from the parent
 )
 ```
 
+## Play locally
+
+From the project root, start the offline ROM-AOT viewer with the cartridge directory above. PyBoy is only needed for the reference comparisons.
+
+```sh
+python3 -m tools.homebrew /path/to/cartridges --play
+python3 -m tools.homebrew /path/to/cartridges --play --game gb-pong --game gb-tictactoe
+```
+
+Choose one command and visit [the local viewer](http://127.0.0.1:8861/). Only explicitly selected cartridges are required when using `--game`. Each tab in the picker starts that game from reset. The browser receives rendered pixels and counters. The ROMs stay on the host. A hidden viewer pauses automatically. The picker uses the offline model and has no controller connection.
+
+Use the arrows to move, Z for A, X for B, Enter for Start, Shift for Select and Space to pause. Step advances one request. Reset starts over. DMG-Snake waits for a direction. GB Bugs starts automatically and may need Reset after a collision. Pocket Patrick has a long introduction. Use the 60 FPS setting to advance it faster if the host can keep up.
+
+Expand **Game support matrix** below the controls for the recorded comparison counts. See the [feature matrix](support.md) for hardware-specific diagnostics.
+
+## Run the replays
+
 Run from this project's root in the environment used for the other reference checks.
 
 ```sh
@@ -41,7 +58,7 @@ python3 -m tools.homebrew /path/to/cartridges --game gb-pong
 python3 -m tools.homebrew /path/to/cartridges --acd acd
 ```
 
-The optional last command also mints and exports each buffered L61 v20 ROM-AOT project, checks tags, routines and cartridge tables, and checks for dangling references. It uses 64 profiled sections except for GB Bugs. The latter busy-polls Start before its first HALT, so its test holds Start on reset, skips neutral-input profiling and raises the scan limit to 1,280. Startup used 1,066 scans. The default viewer's neutral reset still cannot boot this game.
+The optional last command also mints and exports each buffered L61 v20 ROM-AOT project, checks tags, routines and cartridge tables, and checks for dangling references. It uses 64 profiled sections except for GB Bugs. The latter busy-polls Start before its first HALT, so its test holds Start on reset, skips neutral-input profiling and raises the scan limit to 1,280. Startup used 1,066 scans. The game picker supplies these settings automatically. The single-ROM viewer uses a neutral reset.
 
 ## Measured agreement
 

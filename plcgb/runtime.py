@@ -53,7 +53,7 @@ TAGS = (
     "GbTimer",
 )
 BATCH = 8
-SIZES = d.SIZE | {0x33: 1, 0x3B: 1, 0xE8: 2, 0xF8: 2, 0xF9: 1, 0xE2: 1, 0xF2: 1, 0xE9: 1}
+SIZES = d.SIZE | {0x08: 3, 0x33: 1, 0x3B: 1, 0xE8: 2, 0xF8: 2, 0xF9: 1, 0xE2: 1, 0xF2: 1, 0xE9: 1}
 FAULT = "GbFault"
 
 
@@ -114,6 +114,8 @@ def pop(actions):
 
 def clocks(op, cb=0):
     """SM83 clocks for a supported instruction, before taken-branch adjustments."""
+    if op == 0x08:
+        return 20
     if op in (0x33, 0x3B, 0xF9):
         return 8
     if op in (0xE8, 0xF8):
@@ -433,6 +435,16 @@ def opcode(op, size, prior=0):
         return control(op)
     if op == 0xCB:
         return prefix()
+    if op == 0x08:
+        # LD (a16),SP stores the low byte first. Check both addresses
+        # before either store. Mixed regions and ports need bus effects.
+        valid = E(
+            "OR",
+            E("OR", within(WORD, 0x8000, 0x9FFF), within(WORD, 0xC000, 0xDFFF)),
+            E("OR", within(WORD, 0xFE00, 0xFE9F), within(WORD, 0xFF80, 0xFFFE)),
+        )
+        stores = [S(mem(WORD), mask(SP)), S(mem(E("+", WORD, 1)), high(SP))]
+        return [Branch(valid, stores, [S(FAULT, 2)])]
     if op in (0x33, 0x3B):
         return [S(SP, mask(E("+" if op == 0x33 else "-", SP, 1), 65535))]
     if op in (0xE8, 0xF8):

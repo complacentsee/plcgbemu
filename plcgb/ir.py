@@ -25,6 +25,8 @@ class Expr:
     right: object = None
 
     def __str__(self):
+        if self.op == "table":
+            return f"{self.right}[{self.left}]"
         if self.op == "rom":
             return f"GbRom[{self.left}]"
         if self.op == "[]":
@@ -42,6 +44,8 @@ def value(x, state):
     if isinstance(x, str):
         return state[x]
     a = value(x.left, state)
+    if x.op == "table":
+        return state[x.right][a]
     if x.op == "rom":
         return state["GbRom"][a]
     if x.op == "[]":

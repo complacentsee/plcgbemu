@@ -58,6 +58,20 @@ Control transfers end a section, as do potentially faulting operations and defer
 
 The scan charges the actual number of guest instructions executed. Each selected section checks its own length against the remaining budget. A single instruction always fits. If a longer section would overflow the scan, the normal dispatcher executes one instruction before the next lookup. Interrupt entry, code outside the selected sections and checked high RAM execution also use that dispatcher. The reference model always interprets the original instructions, so it can verify the generated project with new inputs.
 
+### Whole ROM translation
+
+The optional [ROM compiler](../plcgb/romcode.py) considers every byte of a 32 KiB cartridge as a potential instruction start. This covers overlapping entries and destinations that depend on registers, stack data or user input. Building entries for data bytes does not make them reachable. Invalid encodings share a fault body that leaves the PC at the offending address.
+
+The compiler resolves relative branches, recognizes the supported polling loop, specializes CB operations, distinguishes ordinary memory from ports and folds absolute reads of immutable ROM. It assigns a number to each ST body and shares that body across sites with the same operation. Each distinct combination of body and operand gets one plan.
+
+1. `GbEntry` maps a guest PC to its plan. Each DINT packs two 15-bit indices at bit offsets 0 and 16. Division uses masked multiples to avoid Logix rounding.
+2. `GbPlan` holds the body number in the upper half of a DINT and the resolved 16-bit operand in the lower half.
+3. `ExecuteBlock` selects the compiled ST body, executes it and commits pending bus writes. Hot sections can still bypass this lookup. Interrupt entry and the guarded high RAM DMA routine use separate paths.
+
+This is a table-driven translation. It removes guest opcode fetch and decoding from the ROM path while retaining runtime dispatch, CPU registers, bus rules and scan limits. The tables cannot represent bank changes or arbitrary code in writable memory. A successful build does not establish that all game modes use supported instructions.
+
+With `--rom-aot`, the coverage tool separates `profiled_steps`, `table_steps` and `service_steps`. Services include interrupt entry and high RAM DMA. They count toward the scan budget but are excluded from translated ROM steps.
+
 ### Dispatch and local optimization
 
 `StepScan` starts the block counter and calls `ExecuteBlock` once per active scan. The latter owns the loop around the PC selector. It records the current guest PC before each dispatch and checks the block budget, yield and fault before starting another. Guest CALL and RET still use the checked high RAM stack.
@@ -114,12 +128,16 @@ The Game Boy has [bus restrictions during OAM DMA](https://gbdev.io/pandocs/OAM_
 
 | Tag | DINTs | Payload | Use |
 | --- | ---: | ---: | --- |
-| GbRom | 32,768 or 65,536 | 128 or 256 KiB | Immutable cartridge |
+| GbRom | 32,768 or 65,536 | 128 or 256 KiB | Immutable cartridge, omitted with `--rom-aot` |
+| GbEntry | 16,384 | 64 KiB | ROM entry indices with `--rom-aot` |
+| GbPlan | One per distinct plan | 4 bytes per plan | Shared ST body and operand with `--rom-aot` |
 | GbMem | 65,536 | 256 KiB | Byte-addressed guest space, one unsigned byte per DINT |
 | GbZero | 256 | 1 KiB | Private zero source for the default RAM initialization batch |
 | GbClock | 2 | 8 B | Wall-clock sampling |
 
-The two large arrays use 384 KiB for ROM-only images or 512 KiB for MBC1 before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the initial ROM window and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
+Without `--rom-aot`, the two large arrays use 384 KiB for ROM-only images or 512 KiB for MBC1 before tag overhead, controller code and runtime allocations. This deliberately trades memory for cheap indexed access. It is an estimate, not a measured controller footprint. The first 256 scans copy the initial ROM window and clear RAM in batches of 256 DINTs. Entering Run always initializes a new session.
+
+With `--rom-aot`, the project initializes the lower half of `GbMem` directly with the cartridge. The guest cannot write this region, and CIP access is read-only. Reset starts clearing at 32,768, so initialization takes 128 scans at the default batch size. The large arrays then use 320 KiB plus the plan table. Images with more than 16,384 distinct plans use more array storage than the original layout. Rebuild and download the complete project when changing cartridges.
 
 The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. Direct accesses also implement selected LCD registers and the active-low joypad. Direct and indirect accesses to echo RAM at `$E000–$FDFF` use the corresponding working RAM bytes at `$C000–$DDFF`. Indirect I/O, other bank controllers, cartridge RAM and self-modifying programs are outside this profile. The [snapshot decoder](../plcgb/display.py) handles the background, scrolling, palettes and [8×8 or 8×16 objects](https://gbdev.io/pandocs/OAM.html), including pixel priority. It rejects the window.
 

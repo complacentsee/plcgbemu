@@ -48,7 +48,13 @@ def main():
         action="store_true",
         help="exclusive live session with combined video polls and up to four connections",
     )
+    parser.add_argument(
+        "--rom-aot", action="store_true",
+        help="compile every ROM entry to shared ST bodies, including computed jump targets",
+    )
     args = parser.parse_args()
+    if args.rom_aot and (not args.runtime or args.command == "live"):
+        parser.error("--rom-aot requires --runtime and an offline command")
     if args.fast_cip and args.command != "live":
         parser.error("--fast-cip requires live")
     if args.hot_blocks and (not args.runtime or args.command != "build"):
@@ -74,8 +80,17 @@ def main():
             ) as bridge:
                 return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)
-        machine = Machine(rom, target.schedule, runtime=args.runtime)
-        if args.runtime:
+        machine = Machine(
+            rom, target.schedule, runtime=args.runtime,
+            rom_aot=args.rom_aot and args.command in ("trace", "inspect"),
+        )
+        if args.rom_aot:
+            print("ROM translation enabled. Unsupported entries fault when executed.")
+            if args.command == "inspect":
+                entries, plans = machine.state["GbEntry"], machine.state["GbPlan"]
+                print(f"{len(entries)*2} entry points, {len(plans)} distinct plans, "
+                      f"{4*(len(entries)+len(plans))} table bytes")
+        elif args.runtime:
             print("Runtime mode. Instruction coverage is checked during execution.")
         else:
             blocks = discover(rom)
@@ -87,7 +102,9 @@ def main():
 
             if not 0 <= args.port <= 65535:
                 parser.error("port must be between 0 and 65535")
-            return serve(rom, args.port, target.schedule, runtime=args.runtime)
+            return serve(
+                rom, args.port, target.schedule, runtime=args.runtime, rom_aot=args.rom_aot
+            )
         args.out.mkdir(parents=True, exist_ok=True)
         if args.command == "build":
             dest = args.out / "PlcGbEmu.L5X"
@@ -98,6 +115,7 @@ def main():
                     eager_flags=args.eager_flags,
                     runtime=args.runtime,
                     hot_blocks=args.hot_blocks,
+                    rom_aot=args.rom_aot,
                     buttons=inputs(args) if args.hot_blocks else b"",
                 )
             )

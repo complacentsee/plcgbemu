@@ -2,7 +2,7 @@
 
 from xml.etree import ElementTree as ET
 
-from . import aot, timer
+from . import aot, romcode, timer
 from . import runtime as engine
 from .compiler import SCALARS, compile_rom
 from .decode import TIMER
@@ -92,7 +92,7 @@ def dispatch(code, banked=False):
     yield "END_CASE;"
 
 
-def reset_lines(banked=False, timed=False):
+def reset_lines(banked=False, timed=False, preloaded=False):
     if timed:
         for name in timer.TAGS:
             yield f"{name} := 0;"
@@ -103,17 +103,20 @@ def reset_lines(banked=False, timed=False):
     yield "GbVideo[2] := 0;"
     yield f"GbVideo[{VIDEO_END}] := 0;"
     for key in dict.fromkeys((*PUBLIC, *SCALARS, *WORK, "GbCommand")):
-        yield f"{key} := {RESET.get(key, 0)};"
+        initial = 32768 if preloaded and key == "GbInit" else RESET.get(key, 0)
+        yield f"{key} := {initial};"
 
 
-def main(schedule=DEFAULT.schedule):
+def main(schedule=DEFAULT.schedule, preloaded=False):
     io = "\n".join(f"        GbMem[{address}] := {byte};" for address, byte in IO.items())
-    return f"""IF GbReady = 0 THEN
-    IF GbInit < 32768 THEN
+    clear = f"COP(GbZero[0],GbMem[GbInit],{schedule.init_words});"
+    init = clear if preloaded else f"""IF GbInit < 32768 THEN
         COP(GbRom[GbInit],GbMem[GbInit],{schedule.init_words});
     ELSE
-        COP(GbZero[0],GbMem[GbInit],{schedule.init_words});
-    END_IF;
+        {clear}
+    END_IF;"""
+    return f"""IF GbReady = 0 THEN
+    {init}
     GbInit := GbInit + {schedule.init_words};
     IF GbInit = 65536 THEN
 {io}
@@ -201,7 +204,7 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def runtime_scan(schedule, blocks=None):
+def runtime_scan(schedule, blocks=None, image=None):
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
     pad = "    "
@@ -227,7 +230,7 @@ def runtime_scan(schedule, blocks=None):
         pad += "    "
     yield f"{pad}GbFaultPC := GbPC;"
     yield f"{pad}GbBatch := GbBatch + 1;"
-    for action in engine.step():
+    for action in image.step() if image else engine.step():
         yield from action.st(pad, record_video)
     if blocks:
         yield "    END_IF;"
@@ -238,7 +241,13 @@ def runtime_scan(schedule, blocks=None):
     yield f"GbCount := ((GbBatch + {size - 1}) AND {-size}) / {size};"
 
 
-def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks=0, buttons=b""):
+def project(
+    rom, target=DEFAULT, *, eager_flags=False, runtime=False,
+    hot_blocks=0, buttons=b"", rom_aot=False,
+):
+    if rom_aot and not runtime:
+        raise ValueError("ROM translation requires runtime mode")
+    image = romcode.compile_image(rom) if rom_aot else None
     if hot_blocks and not runtime:
         raise ValueError("hot blocks require runtime mode")
     blocks = aot.profile(rom, target.schedule, buttons, hot_blocks) if hot_blocks else {}
@@ -276,7 +285,10 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks
     for name in PUBLIC:
         tag(tags, name, "Read Only")
     tag(tags, "GbVideo", "Read Only", VIDEO_END + 1)
-    tag(tags, "GbMem", "Read Only", 65536)
+    # Unbanked runtime writes cannot modify the cartridge window. Initialize
+    # it once in the project and clear only writable memory on each reset.
+    initial = bytes(rom) + bytes(32768) if image else None
+    tag(tags, "GbMem", "Read Only", 65536, initial)
     program = sub(
         sub(plc, "Programs"),
         "Program",
@@ -286,6 +298,9 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks
         Disabled="false",
     )
     local = sub(program, "Tags")
+    if image:
+        for name, table in image.tables().items():
+            tag(local, name, length=len(table), initial=table)
     if blocks:
         tag(local, "GbSpan")
     if runtime:
@@ -300,7 +315,7 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks
         tag(tags, "GbRom", "Read Only", len(rom), rom)
         tag(local, "GbOffset")
         tag(local, "GbDispatch")
-    else:
+    elif not image:
         tag(local, "GbRom", length=len(rom), initial=rom)
     tag(local, "GbClock", length=2)
     tag(local, "GbZero", length=target.schedule.init_words)
@@ -315,12 +330,13 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks
     for name, lines in [
         (
             "BeginRun",
-            list(reset_lines(banked, timed)) + (["GbPhase := 0;", "GbTicks := 0;"] if runtime else []),
+            list(reset_lines(banked, timed, preloaded=rom_aot))
+            + (["GbPhase := 0;", "GbTicks := 0;"] if runtime else []),
         ),
-        ("StepScan", main(target.schedule).splitlines()),
+        ("StepScan", main(target.schedule, preloaded=rom_aot).splitlines()),
         (
             "ExecuteBlock",
-            runtime_scan(target.schedule, blocks)
+            runtime_scan(target.schedule, blocks, image)
             if runtime
             else execute_scan(code, banked, target.schedule),
         ),

@@ -30,16 +30,6 @@ def writes(actions, tag):
     return False
 
 
-def plain_ram(address):
-    """Addresses with no port, mirroring or open-bus behavior."""
-    return (
-        0x8000 <= address < 0xA000
-        or 0xC000 <= address < 0xE000
-        or 0xFE00 <= address < 0xFEA0
-        or 0xFF80 <= address < 0x10000
-    )
-
-
 def translate(rom, start, limit):
     """Only specialize sequential opcodes. Never assume register or RAM values."""
     pc = start
@@ -70,7 +60,7 @@ def translate(rom, start, limit):
             actions = [Store(A, rom[arg])]
         elif op in (0xEA, 0xFA, 0xE0, 0xF0):
             address = arg if size == 3 else 0xFF00 + arg
-            if not plain_ram(address):
+            if not rt.plain_ram(address):
                 actions = rt.opcode(op, size, elapsed)
             elif op in (0xEA, 0xE0):
                 # Store.st still records VRAM and OAM changes in order.

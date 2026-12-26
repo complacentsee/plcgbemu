@@ -49,6 +49,20 @@ The second command optionally checks the generated project with `acd_go`. The th
 
 Choose a budget from 1 to 384. Frequent single instructions qualify too. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
 
+### Compile all ROM entry points
+
+For an unbanked 32 KiB cartridge, add `--rom-aot` to `--runtime`. The build resolves instructions and operands at every byte offset, so even a computed jump to an unprofiled address has a prebuilt entry. The PLC still selects a shared ST body at runtime. Unsupported or truncated instructions fault if reached. See [the table layout and limits](docs/design.md#whole-rom-translation).
+
+```sh
+python3 -m plcgb inspect --runtime --rom-aot --rom build/orbit.gb
+python3 -m plcgb play --runtime --rom-aot --rom build/orbit.gb
+python3 -m plcgb build --runtime --rom-aot --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
+python3 -m tools.roundtrip --acd acd --runtime --rom-aot --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
+python3 -m tools.runtime_cost --rom-aot --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64
+```
+
+Offline play and trace use the generated tables for all ROM instructions. Builds can layer the existing profiled sections on top. Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
+
 ## Try Orbit
 
 [Orbit](examples/orbit.py) is a small interactive demo of VBlank interrupts, mirrored RAM and sprite DMA. It needs only Python 3.12 or later.

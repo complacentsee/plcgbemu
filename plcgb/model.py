@@ -1,7 +1,7 @@
 """Execute translated blocks off-device, with the same scan and request limits."""
 
+from . import romcode, timer
 from . import runtime as engine
-from . import timer
 from .compiler import SCALARS, compile_rom
 from .decode import ENTRY
 from .target import DEFAULT
@@ -22,7 +22,11 @@ IO = {0xFF00: 48, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
 
 
 class Machine:
-    def __init__(self, rom, schedule=DEFAULT.schedule, *, eager_flags=False, runtime=False):
+    def __init__(
+        self, rom, schedule=DEFAULT.schedule, *, eager_flags=False, runtime=False, rom_aot=False
+    ):
+        if rom_aot and not runtime:
+            raise ValueError("ROM translation requires runtime mode")
         self.schedule = schedule
         rom = bytes(rom)
         self.runtime = runtime
@@ -35,6 +39,12 @@ class Machine:
         self.state.update(RESET)
         if runtime:
             self.state.update(dict.fromkeys(engine.TAGS, 0))
+            if rom_aot:
+                image = romcode.compile_image(rom)
+                self.state.update(image.tables())
+                self.actions = image.step()
+            else:
+                self.actions = engine.step()
         self.state.update(dict.fromkeys(timer.TAGS, 0))
         self.mem = bytearray(65536)
         self.mem[:32768] = rom[:32768]
@@ -81,7 +91,7 @@ class Machine:
 
     def _run_dynamic(self, on_step):
         state = self.state
-        actions = engine.step()
+        actions = self.actions
         for scan in range(1, self.schedule.max_scans + 1):
             self.scans = scan
             for _ in range(self.schedule.blocks_per_scan):

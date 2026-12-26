@@ -47,18 +47,35 @@ def validate(source, exported, rom, report):
 
     require(shape(source) == shape(exported), "tag shape or access changed")
     require(logic(source) == logic(exported), "rung or ST source changed")
-    raw = exported.find('.//Tag[@Name="GbRom"]/Data')
+    preloaded = source.find('.//Tag[@Name="GbEntry"]') is not None
+    name = "GbMem" if preloaded else "GbRom"
+    raw = exported.find(f'.//Tag[@Name="{name}"]/Data')
+    expected = bytes(rom) + bytes(32768) if preloaded else rom
     require(raw is not None, "missing cartridge")
     # acd_go v0.7.524 exports the DINT array as raw little-endian bytes.
     require(
-        bytes.fromhex(raw.text) == b"".join(b.to_bytes(4, "little") for b in rom),
+        bytes.fromhex(raw.text) == b"".join(b.to_bytes(4, "little") for b in expected),
         "cartridge bytes changed",
     )
+    for name in ("GbEntry", "GbPlan"):
+        tag = source.find(f'.//Tag[@Name="{name}"]')
+        if tag is not None:
+            words = [int(x.get("Value")) for x in tag.iter("Element")]
+            data = exported.find(f'.//Tag[@Name="{name}"]/Data')
+            require(
+                len(words) == int(tag.get("Dimensions"))
+                and data is not None
+                and bytes.fromhex(data.text) == b"".join(w.to_bytes(4, "little") for w in words),
+                f"compiled table {name} changed",
+            )
     print("Verified tags, cartridge bytes, ladder and all three ST routines")
     print("Mint accounting:", report["gaps_by_class"])
 
 
-def run(acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks=0, buttons=b""):
+def run(
+    acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False,
+    hot_blocks=0, buttons=b"", rom_aot=False,
+):
     with TemporaryDirectory() as folder:
         path = Path(folder)
         src, dst = path / "Source.L5X", path / "Export.L5X"
@@ -66,7 +83,7 @@ def run(acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_block
         src.write_bytes(
             project(
                 rom, target, eager_flags=eager_flags, runtime=runtime,
-                hot_blocks=hot_blocks, buttons=buttons,
+                hot_blocks=hot_blocks, buttons=buttons, rom_aot=rom_aot,
             )
         )
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
@@ -100,7 +117,13 @@ if __name__ == "__main__":
     cli.add_argument("--runtime", action="store_true")
     cli.add_argument("--hot-blocks", type=int, default=0)
     add_inputs(cli, default="..RRRRLL")
+    cli.add_argument(
+        "--rom-aot", action="store_true",
+        help="compile every ROM entry to shared ST bodies, including computed jump targets",
+    )
     args = cli.parse_args()
+    if args.rom_aot and not args.runtime:
+        cli.error("--rom-aot requires --runtime")
     if args.hot_blocks and not args.runtime:
         cli.error("--hot-blocks requires --runtime")
     if args.runtime and args.compare_flags:
@@ -110,7 +133,8 @@ if __name__ == "__main__":
     result = {
         "runtime" if args.runtime else "default": run(
             args.acd, rom, target, runtime=args.runtime,
-            hot_blocks=args.hot_blocks, buttons=inputs(args) if args.hot_blocks else b"",
+            rom_aot=args.rom_aot, hot_blocks=args.hot_blocks,
+            buttons=inputs(args) if args.hot_blocks else b"",
         )
     }
     if args.compare_flags:

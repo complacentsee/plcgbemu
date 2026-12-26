@@ -155,6 +155,16 @@ def read_port(offset):
     ]
 
 
+def plain_ram(address):
+    """Addresses with no port, mirroring or open-bus behavior."""
+    return (
+        0x8000 <= address < 0xA000
+        or 0xC000 <= address < 0xE000
+        or 0xFE00 <= address < 0xFEA0
+        or 0xFF80 <= address < 0x10000
+    )
+
+
 def access(address, source=None, dest=A, *, offset=0):
     # Defer writes until after the opcode so DMA and display logging have
     # one common site. Capture the address before post-incrementing HL.

@@ -10,13 +10,13 @@ from plcgb.model import Machine
 from plcgb.target import DEFAULT, load
 
 
-def measure(rom, keys, train, budget, schedule=DEFAULT.schedule):
+def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=False):
     """Train on reset and a prefix, then count dispatches in the remaining updates."""
     keys = masks(keys)
     if not 0 <= train < len(keys):
         raise ValueError("leave at least one input after the training prefix")
-    blocks = aot.profile(rom, schedule, keys[:train], budget)
-    machine = Machine(rom, schedule, runtime=True)
+    blocks = {} if rom_aot and budget == 0 else aot.profile(rom, schedule, keys[:train], budget)
+    machine = Machine(rom, schedule, runtime=True, rom_aot=rom_aot)
     machine.frame()
     for key in keys[:train]:
         machine.frame(key)
@@ -24,9 +24,10 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule):
     capacity = schedule.blocks_per_scan * runtime.BATCH
     heads = set(blocks) - {b.successor for b in blocks.values()}
     translated = interpreted = dispatches = links = 0
+    entries = services = 0
 
     def visit(state):
-        nonlocal position, remaining, successor
+        nonlocal position, remaining, successor, entries, services
         nonlocal translated, interpreted, dispatches, links
         if remaining:
             remaining -= 1
@@ -47,7 +48,12 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule):
                 successor = block.successor
                 remaining = block.size - 1
             else:
-                interpreted += 1
+                if not rom_aot:
+                    interpreted += 1
+                elif state["GbHalted"] or pc >= len(rom):
+                    services += 1
+                else:
+                    entries += 1
                 successor = None
         position += 1
 
@@ -57,16 +63,25 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule):
         machine.frame(key, on_step=visit)
         if remaining:
             raise AssertionError("translated section crossed a frame boundary")
-    return {
+    total = interpreted + translated + entries + services
+    result = {
         "sections": len(blocks),
         "trace_entries": len(heads),
         "chained_sections": links,
         "updates": len(keys) - train,
-        "translated_dispatches": dispatches,
-        "translated_steps": translated,
+        "translated_dispatches": dispatches + entries,
+        "translated_steps": translated + entries,
         "interpreted_steps": interpreted,
-        "coverage_percent": round(100 * translated / (translated + interpreted), 2),
+        "coverage_percent": round(100 * (translated + entries) / total, 2),
     }
+    if rom_aot:
+        result.update(
+            profiled_steps=translated,
+            table_steps=entries,
+            service_steps=services,
+            table_bytes=4 * (len(machine.state["GbEntry"]) + len(machine.state["GbPlan"])),
+        )
+    return result
 
 
 if __name__ == "__main__":
@@ -75,6 +90,7 @@ if __name__ == "__main__":
     cli.add_argument("--profile", type=Path)
     cli.add_argument("--train", type=int, required=True, help="input count after reset")
     cli.add_argument("--hot-blocks", type=int, required=True)
+    cli.add_argument("--rom-aot", action="store_true")
     add_inputs(cli, default="RULDRULD")
     args = cli.parse_args()
     try:
@@ -84,6 +100,7 @@ if __name__ == "__main__":
             args.train,
             args.hot_blocks,
             load(args.profile).schedule,
+            rom_aot=args.rom_aot,
         )
     except ValueError as exc:
         cli.error(str(exc))

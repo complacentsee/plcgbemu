@@ -91,6 +91,16 @@ Median PLC time fell by about 10% in all three runs. The median CIP call count s
 
 The offline checks compared all 384 sections and 206 chain entries against the interpreter with 36 randomized starting states each. The project passed Studio 20.01 export verification and 725- and 1,600-update replays on the paced emulator. The online routines matched after download. On the physical L61, every replay matched the reference PC, block count, scan count, display data and final 64 KiB snapshot. All 400 browser draws matched the expected pixels. No guest, major or minor controller faults were reported.
 
+### Whole ROM translation
+
+The experimental `--runtime --rom-aot` build uses the same private cartridge, 384 profiled sections, training sequence and L61 live profile as the chaining experiment. The compiler built 4,140 distinct plans and 295 ST bodies including the invalid instruction case. The two private tables occupy 82,096 bytes. Removing the separate 131,072-byte ROM array reduced array payload by 48,976 bytes. Compiled ST increased from 14,670 to 14,836 instructions. Actual controller memory usage remains unmeasured.
+
+On updates 620–719, the model counted 111,291 guest steps in profiled sections, 4,121 table-driven ROM steps and 200 interrupt or DMA service steps. No ROM opcode fell back to the guest decoder. Each table-driven instruction still requires a lookup and a dispatch. Median gameplay time on the paced emulator was 4.44 ms versus 4.19 ms for the earlier build on updates 560–719. These are individual emulator runs. The physical L61 has not been tested with this option.
+
+Checks used all 32,768 possible starting addresses with four randomized register and memory configurations each. Offline replays of 725 and 1,600 updates matched the interpreter with and without the profiled paths. The combined build passed the ACD round trip and Studio 20.01 export comparison, including every word of both tables and the initialized guest memory. Both replays matched on the paced L61 emulator. Separate 725-update runs from startup and after reset matched the full 65,536-byte guest image over CIP. No guest or controller faults were reported.
+
+Run `python3 -m unittest tests.test_romcode` for the public fixtures. They cover all base and CB encodings, overlapping entry points, relative branches, a computed jump, invalid and truncated entries, interrupts, timing and the generated memory layout.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

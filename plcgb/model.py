@@ -35,7 +35,10 @@ class Machine:
         runtime=False,
         rom_aot=False,
         clocked=False,
+        skip_idle=False,
     ):
+        if skip_idle and not clocked:
+            raise ValueError("idle skipping requires clocked execution")
         self.clocked = clocked
         if clocked and not runtime:
             raise ValueError("clocked execution requires runtime mode")
@@ -58,8 +61,8 @@ class Machine:
                 self.state.update(cycle.tables(rom, rom_aot), GbRaster=[0] * 432)
                 from .cycle_eval import compile_step
 
-                self.cycle_step = compile_step(rom_aot)
-                self.actions = cycle.step(rom_aot)
+                self.cycle_step = compile_step(rom_aot, skip_idle)
+                self.actions = cycle.step(rom_aot, skip_idle)
             elif rom_aot:
                 image = romcode.compile_image(rom)
                 self.state.update(image.tables())

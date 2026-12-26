@@ -2,6 +2,30 @@
 
 Run from the repository root. The default workflow tests the original Pulse diagnostic. Additional local checks use a separate reference emulator and an optional Logix file converter. Nothing here downloads a project to hardware.
 
+## Clocked idle performance
+
+A dedicated 1756-L61/B running 20.12.79 executed three buffered projects using the same private 32 KiB cartridge and a 50% time slice. The two clocked builds used ROM-AOT without hot blocks. The existing fast build used 576 specialized sections. All used 16 blocks per scan. The clocked projects also sent the 432 scanline words to the Go client over CIP.
+
+The sample covers 40 consecutive no-input updates, indices 12 through 51 after reset. All three builds displayed the same static image throughout this interval. Each clocked update advanced 70,224 guest dots. PLC duration comes from the wall clock on the controller. Link throughput includes the PLC, transport and local bridge through receipt of the display packet. It excludes model comparison and browser rendering.
+
+| Build | Median scans | Median PLC ms | p95 PLC ms | Median link ms | Median CIP calls | Link updates/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Clocked | 138 | 2,278.22 | 2,283.72 | 2,331.55 | 129 | 0.43 |
+| Clocked with idle skipping | 11 | 176.91 | 178.03 | 242.01 | 25 | 4.13 |
+| Fast runtime | 3 | 6.22 | 6.79 | 20.71 | 3 | 48.62 |
+
+The idle shortcut reduced median PLC time by 92.2% (12.9×). It reduced total PLC time over the full 52 requests from 119.68 to 34.44 seconds. Work that cannot be skipped costs slightly more with the guards enabled. The first 11 requests spent 25.61 seconds in the baseline and 26.38 seconds with skipping. Use the default runtime when throughput is the priority.
+
+All 52 physical updates on each clocked build matched the corresponding model on command, PC, blocks, scans, display bytes and raster. Both ran with zero controller faults. Two Studio 20.01 download errors surfaced on the emulator before physical testing. Raster initialization now copies from a sufficiently large zero-filled array, and the high RAM lookup uses an intermediate address instead of a nested subscript. Both corrected projects passed Studio export, emulator download and online comparison of all four routines.
+
+For the longer **offline** check, the two clocked schedulers agreed at all 733 boundaries on elapsed guest dots, CPU state, device state, memory and raster. The input sequence reached the reference title on update 516, then applied Start at offsets 2, 12 and 22, Up at 43, A at 48 and Down from 52 through 216. During 160 gameplay updates (568–727), median scans fell from 138 to 26. A scan count alone cannot predict hardware FPS.
+
+Run the paired offline measurement with a local cartridge. It includes startup as update zero and defaults to 51 additional released inputs. Pass `--keys` or `--buttons` for a longer replay.
+
+```sh
+python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --profile profiles/l61-v20-live.json
+```
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

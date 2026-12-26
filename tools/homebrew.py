@@ -116,12 +116,16 @@ def advance(model, compiled, key, index):
             raise AssertionError(f"update {index} ROM-AOT mismatch in {tag}")
 
 
-def replay_clocked(game, rom, schedule):
+def replay_clocked(game, rom, schedule, *, skip_idle=False):
     """VBlank can split an instruction. Compare both decoders at that boundary."""
     from plcgb.cycle import TAGS
 
-    model = Machine(rom, schedule, runtime=True, clocked=True)
-    linked = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=True)
+    from .idle_cost import check_boundary
+
+    model = Machine(rom, schedule, runtime=True, clocked=True, skip_idle=skip_idle)
+    linked = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=True, skip_idle=skip_idle)
+    reference = Machine(rom, schedule, runtime=True, clocked=True) if skip_idle else None
+    total_scans = reference_scans = 0
     displays = set()
     gameplay = set()
     a, b = GAMEPLAY[game]
@@ -134,12 +138,21 @@ def replay_clocked(game, rom, schedule):
         for tag in (*TAGS, "GbRaster"):
             if model.state[tag] != linked.state[tag]:
                 raise AssertionError(f"boundary {i} ROM-AOT mismatch in {tag}")
+        if reference:
+            reference.frame(key)
+            check_boundary(reference, model, i)
         if i >= WARMUP:
+            total_scans += model.scans
+            if reference:
+                reference_scans += reference.scans
             displays.add(sha256(model.pixels()).digest())
             gameplay.add(bytes(model.mem[a:b]))
     if len(displays) < 2 or len(gameplay) < 2:
         raise AssertionError("no visible or gameplay progress")
-    return {"boundaries": FRAMES, "screens": len(displays), "states": len(gameplay)}
+    result = {"boundaries": FRAMES, "screens": len(displays), "states": len(gameplay)}
+    if reference:
+        result.update(scans=total_scans, reference_scans=reference_scans)
+    return result
 
 
 def replay(game, rom, schedule, folder):
@@ -276,10 +289,15 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--game", action="append", help="upstream repository name, repeatable")
     parser.add_argument("--acd", help="also mint, export and check buffered L61 projects")
+    parser.add_argument(
+        "--skip-idle", action="store_true", help="coalesce unobservable clocked idle intervals"
+    )
     parser.add_argument("--clocked", action="store_true", help="compare clocked runtime and ROM-AOT at VBlank without PyBoy")
     parser.add_argument("--play", action="store_true", help="open a loopback ROM-AOT game library")
     parser.add_argument("--port", type=int, default=8861)
     args = parser.parse_args()
+    if args.skip_idle and not args.clocked:
+        parser.error("--skip-idle requires offline --clocked")
     cases = json.loads((ROOT / "tools/homebrew.json").read_text())
     cases = {name.split("/")[1]: case for name, case in cases.items()}
     games = args.game or cases
@@ -292,7 +310,9 @@ def main():
             parser.error("play requires a valid port and no --acd")
         try:
             carts = library(args.directory, {k: cases[k] for k in games}, clocked=args.clocked)
-            return serve(None, args.port, games=carts, clocked=args.clocked)
+            return serve(
+                None, args.port, games=carts, clocked=args.clocked, skip_idle=args.skip_idle
+            )
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     failures = []
@@ -304,7 +324,7 @@ def main():
             if game == "GB-BUGS":
                 target = replace(target, schedule=schedule_for(game))
             if args.clocked:
-                result = replay_clocked(game, rom, target.schedule)
+                result = replay_clocked(game, rom, target.schedule, skip_idle=args.skip_idle)
             else:
                 with TemporaryDirectory() as temp:
                     result = replay(game, rom, target.schedule, Path(temp))
@@ -322,7 +342,7 @@ def main():
                         rom_aot=True,
                         buffered=True,
                         hot_blocks=0 if args.clocked or game == "GB-BUGS" else 64,
-                        clocked=args.clocked,
+                        clocked=args.clocked, skip_idle=args.skip_idle,
                         buttons=sequence(game)[:16],
                     ),
                     flush=True,

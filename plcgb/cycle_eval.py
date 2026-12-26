@@ -59,9 +59,9 @@ def statements(actions, pad):
             raise TypeError(type(action))
 
 
-@lru_cache(maxsize=2)
-def compile_step(rom_aot):
-    source = ["def run(s):", " m = s['GbMem']", *statements(cycle.step(rom_aot), " ")]
+@lru_cache(maxsize=4)
+def compile_step(rom_aot, skip_idle=False):
+    source = ["def run(s):", " m = s['GbMem']", *statements(cycle.step(rom_aot, skip_idle), " ")]
     namespace = {"__builtins__": {}}
     exec("\n".join(source), namespace)  # noqa: S102 - fixed IR only, never ROM input
     return namespace["run"]

@@ -12,13 +12,14 @@ from xml.etree import ElementTree as ET
 from plcgb import cycle, display, live, logix
 from plcgb.model import Machine
 from plcgb.target import Schedule
+from tools import idle_cost
 
 
-def machine(code="", *, linked=False):
+def machine(code="", *, linked=False, skip_idle=False):
     rom = bytearray(32768)
     code = bytes.fromhex(code)
     rom[256 : 256 + len(code)] = code
-    return Machine(rom, runtime=True, rom_aot=linked, clocked=True)
+    return Machine(rom, runtime=True, rom_aot=linked, clocked=True, skip_idle=skip_idle)
 
 
 def advance(m, cycles):
@@ -129,6 +130,115 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(m.pixels()[0:320:160], bytes([1, 3]))
         with self.assertRaises(ValueError):
             display.scanlines(m.mem, words[:-1])
+
+    def test_idle_cost_counts_guest_time_and_work_separately(self):
+        rom = machine("76").state["GbRom"]
+        first, steady = idle_cost.measure(rom, b"\x00")
+        self.assertEqual(first["update"], 0)
+        self.assertEqual(steady["dots"], 70224)
+        self.assertEqual(steady["reference_slots"], 17556)
+        self.assertLess(steady["scans"], steady["reference_scans"])
+        self.assertLess(steady["slots"], steady["reference_slots"])
+
+    def test_idle_row_preserves_loop_phase_window_and_interrupts(self):
+        # The interrupt at VBlank releases both HALT and the HRAM wait.
+        for code in ("76 18 fd", "f0 80 a7 28 fb 18 f9"):
+            for linked in (False, True):
+                full = machine(code, linked=linked)
+                quick = machine(code, linked=linked, skip_idle=True)
+                for m in (full, quick):
+                    m.mem[0xFF40] = 0xF3
+                    m.mem[0xFF4A] = 27
+                    m.mem[0xFF4B] = 12
+                    m.mem[0xFF45] = 81
+                    m.mem[0xFE00:0xFE08] = bytes((44, 10, 1, 0, 49, 16, 1, 0))
+                    m.mem[0xFFFF] = 1
+                    m.mem[0xFF0F] = 224
+                for i in range(3):
+                    for m in (full, quick):
+                        m.frame()
+                    self.assertEqual(full.mem, quick.mem)
+                    for tag in (
+                        "GbPC",
+                        "GbA",
+                        "GbCarry",
+                        "GbNZ",
+                        "GbNH",
+                        "GbTicks",
+                        "GbWait",
+                        "GbPhase",
+                        "GbRaster",
+                        "GbWin",
+                        "GbLine",
+                        "GbDot",
+                        "GbHalted",
+                        "GbFrameDots",
+                    ):
+                        self.assertEqual(full.state[tag], quick.state[tag], (code, i, tag))
+                    if not i:
+                        self.assertLess(quick.scans, full.scans // 4)
+                    else:
+                        self.assertEqual(quick.scans, full.scans)
+
+    def test_idle_skip_guards_and_last_row(self):
+        m = machine("f0 80 a7 28 fb", skip_idle=True)
+        state = m.state
+        state.update(
+            GbOp=0x28, GbDot=384, GbLine=50, GbMode=0, GbA=0, GbNZ=0, GbNH=32, GbCarry=0, GbPC=0x100
+        )
+        m.mem[0xFF41] = 128
+        m.mem[0xFF44] = 50
+        for changes in (
+            {"GbTimerBit": 8},
+            {"GbDma": 100},
+            {"GbSerial": 2},
+            {"GbWait": 4},
+            {"GbReload": 1},
+            {"GbEnable": 1},
+            {"GbBug": 1},
+            {"GbTicks": 4},
+            {"GbPC": 65535},
+            {"GbDot": 376},
+            {"GbLine": 143},
+            {"GbA": 1},
+        ):
+            with self.subTest(changes=changes):
+                altered = state | changes
+                for action in cycle.idle_stride():
+                    action.run(altered)
+                self.assertEqual(altered["GbStride"], 4)
+        for address, value in ((0xFF41, 136), (0xFF80, 1), (0xFFFF, 1), (0x104, 252), (0x101, 4)):
+            old = m.mem[address]
+            m.mem[address] = value
+            for action in cycle.idle_stride():
+                action.run(state)
+            self.assertEqual(state["GbStride"], 4)
+            m.mem[address] = old
+        ref = deepcopy(state)
+        for action in m.actions:
+            action.run(ref)
+        advance(m, 1)
+        self.assertEqual(state, ref)
+        self.assertEqual(state["GbStride"], 476)
+        self.assertEqual(state["GbDot"], 404)
+        advance(m, 1)
+        self.assertEqual(state["GbStride"], 448)
+        self.assertEqual(state["GbDot"], 396)
+
+    def test_skip_requires_clocked_and_v20_compatible_st(self):
+        with self.assertRaises(ValueError):
+            Machine(bytes(32768), runtime=True, skip_idle=True)
+        with self.assertRaises(ValueError):
+            logix.project(bytes(32768), runtime=True, skip_idle=True)
+        root = ET.fromstring(
+            logix.project(bytes(32768), runtime=True, clocked=True, skip_idle=True)
+        )
+        text = "\n".join(x.text or "" for x in root.iter("Line"))
+        self.assertNotIn("FLL(", text)
+        self.assertIn("COP(GbZero[0],GbRaster[0],432);", text)
+        self.assertGreaterEqual(int(root.find(".//Tag[@Name='GbZero']").attrib["Dimensions"]), 432)
+        self.assertIn("GbMem[GbIdleAddr]", text)
+        self.assertNotRegex(text, r"GbMem\[[^\]]*GbMem\[")
 
     def test_project_tags_and_constraints(self):
         rom = bytes(32768)

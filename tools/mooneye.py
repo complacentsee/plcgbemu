@@ -41,7 +41,7 @@ class Result(Exception):
     """Stop at a test ROM breakpoint before the serial transfer begins."""
 
 
-def run(rom, *, rom_aot=False, clocked=False):
+def run(rom, *, rom_aot=False, clocked=False, skip_idle=False):
     count = 0
 
     def observe(state):
@@ -58,7 +58,14 @@ def run(rom, *, rom_aot=False, clocked=False):
                 raise Result("pass" if signature == PASS else "fail")
 
     try:
-        machine = Machine(rom, Schedule(16, 2048), runtime=True, rom_aot=rom_aot, clocked=clocked)
+        machine = Machine(
+            rom,
+            Schedule(16, 2048),
+            runtime=True,
+            rom_aot=rom_aot,
+            clocked=clocked,
+            skip_idle=skip_idle,
+        )
     except Unsupported:
         return "unsupported", 0
     try:
@@ -80,10 +87,10 @@ ACID_ROM = "464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"
 ACID_FRAME = "f844ea760a6f1fe137f7f992c7ab1c72d34c7fcd3a807b4174a78eb04a32a458"
 
 
-def acid2(rom, *, rom_aot=False, clocked=False):
+def acid2(rom, *, rom_aot=False, clocked=False, skip_idle=False):
     if sha256(rom).hexdigest() != ACID_ROM:
         raise ValueError("expected dmg-acid2 v1.0")
-    machine = Machine(rom, runtime=True, rom_aot=rom_aot, clocked=clocked)
+    machine = Machine(rom, runtime=True, rom_aot=rom_aot, clocked=clocked, skip_idle=skip_idle)
     for _ in range(64):
         try:
             machine.frame()
@@ -97,6 +104,9 @@ def acid2(rom, *, rom_aot=False, clocked=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument(
+        "--skip-idle", action="store_true", help="coalesce unobservable clocked idle intervals"
+    )
     parser.add_argument("--clocked", action="store_true", help="test the M-cycle execution path")
     parser.add_argument("--report", type=Path, help="write the observed results to JSON")
     parser.add_argument("--strict", action="store_true", help="require every ROM to pass")
@@ -104,11 +114,13 @@ def main():
         "--acid2", type=Path, help="also compare a local dmg-acid2 v1.0 with the DMG reference"
     )
     args = parser.parse_args()
+    if args.skip_idle and not args.clocked:
+        parser.error("--skip-idle requires offline --clocked")
     result = {}
     mismatch = []
     for name, rom in cartridges(args.archive.read_bytes()):
-        runtime = run(rom, clocked=args.clocked)
-        compiled = run(rom, rom_aot=True, clocked=args.clocked)
+        runtime = run(rom, clocked=args.clocked, skip_idle=args.skip_idle)
+        compiled = run(rom, rom_aot=True, clocked=args.clocked, skip_idle=args.skip_idle)
         if runtime != compiled:
             mismatch.append(name)
         result[name] = runtime[0]
@@ -126,8 +138,8 @@ def main():
     display = "pass"
     if args.acid2:
         rom = args.acid2.read_bytes()
-        display = acid2(rom, clocked=args.clocked)
-        if display != acid2(rom, rom_aot=True, clocked=args.clocked):
+        display = acid2(rom, clocked=args.clocked, skip_idle=args.skip_idle)
+        if display != acid2(rom, rom_aot=True, clocked=args.clocked, skip_idle=args.skip_idle):
             raise SystemExit("dmg-acid2 runtime/AOT mismatch")
         print("dmg-acid2", display)
         if display != "pass" and (args.clocked or display != "fault 6 at $021D"):

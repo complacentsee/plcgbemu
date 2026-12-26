@@ -688,15 +688,76 @@ def retire():
     ]
 
 
-@lru_cache(maxsize=2)
-def step(rom_aot=False):
+def idle_stride():
+    """Cross one visible row only when the guest cannot observe its interior.
+
+    Start and end late in HBlank, past the longest modeled sprite penalty.
+    A paused CPU advances 456 dots. An unchanged seven-M-cycle poll instead
+    takes 16 or 17 complete trips (448 or 476 dots), keeping its exact phase.
+    Stop in HBlank at the latest on line 143, before the VBlank interrupt.
+    """
+    quiet = both(eq(mask(STAT, 120), 0), eq(PENDING, 0))
+    devices = either(either("GbTimerBit", "GbReload"), either("GbDma", "GbSerial"))
+    ready = either(either(WAIT, STALL), either("GbBug", "GbEnable"))
+    # LDH A,(high RAM) / AND A / JR Z back to the load. Require the
+    # fixed point of the loop, including all flags and the stable RAM byte.
+    offset = mem(E("+", PC, 1))
+    poll = both(
+        both(eq(mem(PC), 0xF0), rt.within(offset, 128, 255)),
+        both(
+            eq(mem(E("+", PC, 2)), 0xA7),
+            both(eq(mem(E("+", PC, 3)), 0x28), eq(mem(E("+", PC, 4)), 251)),
+        ),
+    )
+    flags = both(eq(either(A, either(NZ, CY)), 0), eq(NH, 32))
+    # Studio 20 cannot compile GbMem[... + GbMem[...]]. Keep the index
+    # separate and guard PC before evaluating any lookahead operand.
+    duration = Branch(E("<", DOT, 388), [S("GbStride", 476)], [S("GbStride", 448)])
+    check_byte = [
+        S("GbIdleAddr", E("+", 0xFF00, offset)),
+        Branch(eq(mem("GbIdleAddr"), 0), [duration], []),
+    ]
+    check_loop = Branch(
+        both(eq(OP, 0x28), E("<", PC, 32764)),
+        [Branch(both(flags, poll), check_byte, [])],
+        [],
+    )
+    choose = Branch(eq("GbHalted", 1), [S("GbStride", 456)], [check_loop])
+    safe = Branch(both(eq(either(ready, devices), 0), quiet), [choose], [])
+    return [
+        S("GbStride", 4),
+        Branch(both(E(">", DOT, 379), E("<", LINE, 143)), [safe], []),
+    ]
+
+
+def idle_row():
+    # LCD-off resets DOT to zero. No remaining device can write memory or
+    # request an interrupt in this interval. The next mode 2 resets OAM
+    # scratch. Preserve LY coincidence, window triggering and the raster.
+    return [
+        S(DIV, mask(E("+", DIV, "GbStride"), 65535)),
+        S(mem(0xFF04), high(DIV)),
+        inc("GbFrameDots", "GbStride"),
+        inc(DOT, E("-", "GbStride", 456)),
+        inc(LINE),
+        S(LY, LINE),
+        Branch(eq(LY, mem(0xFF4A)), [S("GbWyHit", 1)], []),
+        *active_stat(),
+        *capture(),
+    ]
+
+
+@lru_cache(maxsize=4)
+def step(rom_aot=False, skip_idle=False):
     # Sample the divider before checking IF. DMA and LCD changes then
     # precede this cycle's data access. WAIT survives a VBlank yield.
-    return [
+    prelude = [
         *bus(0xFF00, dest="GbJoy"),
         Branch(ne(mask(both("GbLines", E("XOR", "GbJoy", 15)), 15), 0), [request(16)], []),
         S("GbLines", "GbJoy"),
         S(WRITE, 0),
+    ]
+    tick = [
         *timer_clock(),
         Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot), []),
         *lcd_clock(),
@@ -719,3 +780,6 @@ def step(rom_aot=False):
         ),
         Branch(ne(WRITE, 0), write_bus(), []),
     ]
+    if skip_idle:
+        return [*prelude, *idle_stride(), Branch(eq("GbStride", 4), tick, idle_row())]
+    return prelude + tick

@@ -31,12 +31,12 @@ Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/fros
 python3 -m tools.homebrew /path/to/cartridges --play
 ```
 
-For games that depend on LCD interrupts or timer edges, try the opt-in [clocked runtime](docs/support.md#clocked-execution). It passes the 66 selected DMG Mooneye acceptance tests and DMG Acid2 offline. It does more work per frame and has yet to be timed on an L61. Keep hot blocks disabled in this mode.
+For games that depend on LCD interrupts or timer edges, try the opt-in [clocked runtime](docs/support.md#clocked-execution). It passes the 66 selected DMG Mooneye acceptance tests and DMG Acid2 offline. Use `--skip-idle` to coalesce safe waits. On a [physical L61/B](docs/validation.md#clocked-idle-performance), this cut median time on a static screen from 2,278 ms to 177 ms. Keep the default runtime for throughput. Clocked execution cannot use hot blocks.
 
 ```sh
-python3 -m tools.homebrew /path/to/cartridges --play --clocked
-python3 -m plcgb play --runtime --clocked --rom-aot --rom /path/to/cartridge.gb
-python3 -m plcgb build --runtime --clocked --rom-aot --buffered --rom /path/to/cartridge.gb
+python3 -m tools.homebrew /path/to/cartridges --play --clocked --skip-idle
+python3 -m plcgb play --runtime --clocked --skip-idle --rom-aot --rom /path/to/cartridge.gb
+python3 -m plcgb build --runtime --clocked --skip-idle --rom-aot --buffered --rom /path/to/cartridge.gb
 ```
 
 For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.

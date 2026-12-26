@@ -217,7 +217,7 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=False):
+def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=False, skip_idle=False):
     record = pages.record if buffered else record_video
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
@@ -254,7 +254,9 @@ def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=Fals
     else:
         yield f"{pad}GbFaultPC := GbPC;"
     yield f"{pad}GbBatch := GbBatch + 1;"
-    actions = cycle.step(bool(image)) if clocked else image.step() if image else engine.step()
+    actions = (
+        cycle.step(bool(image), skip_idle) if clocked else image.step() if image else engine.step()
+    )
     for action in actions:
         yield from action.st(pad, record, bulk_dma=buffered)
     if blocks:
@@ -268,13 +270,15 @@ def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=Fals
 
 def cycle_reset():
     initial = dict.fromkeys(cycle.TAGS, 0) | cycle.RESET
-    return [f"{key} := {n};" for key, n in initial.items()] + ["FLL(0,GbRaster[0],432);"]
+    return [f"{key} := {n};" for key, n in initial.items()] + ["COP(GbZero[0],GbRaster[0],432);"]
 
 
 def project(
     rom, target=DEFAULT, *, eager_flags=False, runtime=False,
-    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False, clocked=False,
+    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False, clocked=False, skip_idle=False,
 ):
+    if skip_idle and not clocked:
+        raise ValueError("idle skipping requires clocked execution")
     if rom_aot and not runtime:
         raise ValueError("ROM translation requires runtime mode")
     if clocked and (not runtime or hot_blocks):
@@ -341,6 +345,9 @@ def project(
         for name in pages.LOCALS:
             tag(local, name)
     if clocked:
+        if skip_idle:
+            tag(local, "GbStride")
+            tag(local, "GbIdleAddr")
         tag(tags, "GbRaster", "Read Only", 432)
         for name in cycle.TAGS:
             tag(local, name)
@@ -366,7 +373,7 @@ def project(
     elif not image:
         tag(local, "GbRom", length=len(rom), initial=rom)
     tag(local, "GbClock", length=2)
-    tag(local, "GbZero", length=target.schedule.init_words)
+    tag(local, "GbZero", length=max(target.schedule.init_words, 432 if clocked else 0))
     for name in (*SCALARS, *WORK):
         if name not in PUBLIC:
             tag(local, name)
@@ -388,7 +395,7 @@ def project(
         ("StepScan", main(target.schedule, preloaded=rom_aot, buffered=buffered, clocked=clocked).splitlines()),
         (
             "ExecuteBlock",
-            runtime_scan(target.schedule, blocks, image, buffered, clocked)
+            runtime_scan(target.schedule, blocks, image, buffered, clocked, skip_idle)
             if runtime
             else execute_scan(code, banked, target.schedule, buffered),
         ),

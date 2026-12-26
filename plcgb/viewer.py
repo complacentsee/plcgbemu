@@ -55,7 +55,16 @@ def library_page(games, current):
 
 
 def server(
-    rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False, rom_aot=False, games=None, clocked=False
+    rom,
+    port,
+    schedule=DEFAULT.schedule,
+    bridge=None,
+    *,
+    runtime=False,
+    rom_aot=False,
+    games=None,
+    clocked=False,
+    skip_idle=False,
 ):
     if games is not None and (not games or bridge or rom is not None):
         raise ValueError("a game library requires an offline session without a separate ROM")
@@ -152,7 +161,14 @@ def server(
             if games:
                 if self.path == "/reset":
                     cart = games[slug]
-                    machines[slug] = Machine(cart.rom, cart.schedule, runtime=True, rom_aot=True, clocked=clocked)
+                    machines[slug] = Machine(
+                        cart.rom,
+                        cart.schedule,
+                        runtime=True,
+                        rom_aot=True,
+                        clocked=clocked,
+                        skip_idle=skip_idle,
+                    )
                     startup[slug] = cart.reset_frames
                 if slug not in machines:
                     return self.send_error(409, "Reset to start the cartridge")
@@ -162,7 +178,14 @@ def server(
                     startup[slug] -= 1
             else:
                 if self.path == "/reset":
-                    self.server.machine = Machine(rom, schedule, runtime=runtime, rom_aot=rom_aot, clocked=clocked)
+                    self.server.machine = Machine(
+                        rom,
+                        schedule,
+                        runtime=runtime,
+                        rom_aot=rom_aot,
+                        clocked=clocked,
+                        skip_idle=skip_idle,
+                    )
                 machine = self.server.machine
             try:
                 machine.frame(key)
@@ -173,7 +196,13 @@ def server(
                 "application/octet-stream", body, Blocks=machine.blocks, Scans=machine.scans
             )
 
-    machine = None if bridge or games else Machine(rom, schedule, runtime=runtime, rom_aot=rom_aot, clocked=clocked)
+    machine = (
+        None
+        if bridge or games
+        else Machine(
+            rom, schedule, runtime=runtime, rom_aot=rom_aot, clocked=clocked, skip_idle=skip_idle
+        )
+    )
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.host = f"127.0.0.1:{srv.server_port}"
     srv.machine = machine
@@ -181,9 +210,28 @@ def server(
 
 
 def serve(
-    rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False, rom_aot=False, games=None, clocked=False
+    rom,
+    port,
+    schedule=DEFAULT.schedule,
+    bridge=None,
+    *,
+    runtime=False,
+    rom_aot=False,
+    games=None,
+    clocked=False,
+    skip_idle=False,
 ):
-    with server(rom, port, schedule, bridge, runtime=runtime, rom_aot=rom_aot, games=games, clocked=clocked) as srv:
+    with server(
+        rom,
+        port,
+        schedule,
+        bridge,
+        runtime=runtime,
+        rom_aot=rom_aot,
+        games=games,
+        clocked=clocked,
+        skip_idle=skip_idle,
+    ) as srv:
         source = "Live CIP" if bridge else "Offline model"
         print(f"{source}: http://{srv.host}/   Ctrl+C to stop", flush=True)
         try:

@@ -15,7 +15,13 @@ Add `--clocked` to `--runtime` for the four-dot machine-cycle scheduler. In the 
 | DMA and memory | OAM DMA startup, restart, source mapping and contention, HRAM and echo RAM execution | No general bus-conflict model. Only fixed 32 KiB ROM layouts, including the two-bank MBC5 DMA probe with one 8 KiB RAM bank. No battery persistence. |
 | Serial | Internal clock and completion interrupt with an unconnected input | No external link, audio or CGB support. |
 
-Each dispatch slot advances four dots even in HALT. A request ends at VBlank or after a frame interval with the LCD disabled. A partially executed instruction continues on the next request. A steady LCD frame takes 17,556 slots, or 138 scans at 16 blocks of eight slots per scan. This is a work count. L61 wall time is unmeasured. Hot blocks bypass cycle scheduling and cannot be combined with this mode.
+Without idle skipping, each dispatch slot advances four dots even in HALT. A request ends at VBlank or after a frame interval with the LCD disabled. A partially executed instruction continues on the next request. A steady LCD frame takes 17,556 slots, or 138 scans at 16 blocks of eight slots per scan. See the [physical L61 measurements](validation.md#clocked-idle-performance). Hot blocks bypass cycle scheduling and cannot be combined with this mode.
+
+Use `--clocked --skip-idle` on the build or offline command. On a live connection, specify only `--clocked` for timing. The controller already has the selected scheduler.
+
+The idle path advances one scanline at a time between late HBlank intervals. HALT advances 456 dots. A supported loop reads a zero byte from high RAM with LDH, tests A with AND A, then branches back on zero. Once the registers and flags are stable, the scheduler advances 16 or 17 complete iterations (448 or 476 dots). This preserves the instruction phase relative to the next interrupt. The skipped line still updates DIV, LY, STAT coincidence, the window counter and all three raster words.
+
+The shortcut requires no pending enabled interrupt, outstanding instruction, delayed EI, HALT bug, timer activity, reload, serial transfer, DMA or STAT interrupt source. It stops before VBlank. Other busy waits continue four dots at a time. The shortcut recognizes instructions and state independently of the cartridge name and ROM address.
 
 The model accelerates the fixed instruction and device logic from the same intermediate representation used for Structured Text. ROM bytes are data. The clocked live viewer reads the read-only `GbRaster` tag in four 108-DINT chunks, then checks that the command is still complete. Use `--clocked` on both the build and live commands. The extra reads and command checks count toward CIP requests. Existing projects and viewers use the original packet layout by default.
 
@@ -66,7 +72,8 @@ Place the original [Mooneye ZIP](https://gekkio.fi/files/mooneye-test-suite/mts-
 ```sh
 python3 -m tools.mooneye /path/to/mts-20240926-1737-443f6e1.zip --acid2 /path/to/dmg-acid2.gb
 python3 -m tools.mooneye /path/to/mts-20240926-1737-443f6e1.zip --clocked --strict --acid2 /path/to/dmg-acid2.gb
-python3 -m tools.roundtrip --acd acd --runtime --rom-aot --clocked --buffered --rom /path/to/dmg-acid2.gb
+python3 -m tools.mooneye /path/to/mts-20240926-1737-443f6e1.zip --clocked --skip-idle --strict --acid2 /path/to/dmg-acid2.gb
+python3 -m tools.roundtrip --acd acd --runtime --rom-aot --clocked --skip-idle --buffered --rom /path/to/dmg-acid2.gb
 python3 -m tools.compare_alu
 python3 -m tools.compare_cb
 python3 -m tools.compare_daa

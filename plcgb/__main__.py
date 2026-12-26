@@ -22,6 +22,9 @@ def main():
         help="32 KiB ROM-only or 64 KiB MBC1 image (default: built-in Pulse)",
     )
     parser.add_argument("--out", type=Path, default=Path("build"))
+    parser.add_argument(
+        "--skip-idle", action="store_true", help="coalesce unobservable clocked idle intervals"
+    )
     parser.add_argument("--clocked", action="store_true", help="advance devices every four LCD dots")
     add_inputs(parser, default="..RRRRLL")
     parser.add_argument("--port", type=int, help="loopback port (8861 offline, 8862 live)")
@@ -67,6 +70,8 @@ def main():
         help="build or connect to a project with alternating packed display pages",
     )
     args = parser.parse_args()
+    if args.skip_idle and (not args.clocked or args.command == "live"):
+        parser.error("--skip-idle requires offline --clocked")
     if args.buffered and args.command not in ("build", "live"):
         parser.error("--buffered requires build or live")
     if args.clocked and (args.hot_blocks or (not args.runtime and args.command != "live")):
@@ -104,7 +109,11 @@ def main():
                 return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)
         machine = Machine(
-            rom, target.schedule, runtime=args.runtime, clocked=args.clocked,
+            rom,
+            target.schedule,
+            runtime=args.runtime,
+            clocked=args.clocked,
+            skip_idle=args.skip_idle,
             rom_aot=args.rom_aot and args.command in ("trace", "inspect"),
         )
         if args.rom_aot:
@@ -126,7 +135,13 @@ def main():
             if not 0 <= args.port <= 65535:
                 parser.error("port must be between 0 and 65535")
             return serve(
-                rom, args.port, target.schedule, runtime=args.runtime, rom_aot=args.rom_aot, clocked=args.clocked
+                rom,
+                args.port,
+                target.schedule,
+                runtime=args.runtime,
+                rom_aot=args.rom_aot,
+                clocked=args.clocked,
+                skip_idle=args.skip_idle,
             )
         args.out.mkdir(parents=True, exist_ok=True)
         if args.command == "build":
@@ -136,7 +151,7 @@ def main():
                     rom,
                     target,
                     eager_flags=args.eager_flags,
-                    runtime=args.runtime, clocked=args.clocked,
+                    runtime=args.runtime, clocked=args.clocked, skip_idle=args.skip_idle,
                     hot_blocks=args.hot_blocks,
                     rom_aot=args.rom_aot,
                     buffered=args.buffered,

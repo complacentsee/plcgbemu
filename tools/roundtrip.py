@@ -74,7 +74,7 @@ def validate(source, exported, rom, report):
 
 def run(
     acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False,
-    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False, clocked=False,
+    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False, clocked=False, skip_idle=False,
 ):
     with TemporaryDirectory() as folder:
         path = Path(folder)
@@ -82,8 +82,16 @@ def run(
         image, report = path / "Test.ACD", path / "counts.json"
         src.write_bytes(
             project(
-                rom, target, eager_flags=eager_flags, runtime=runtime,
-                hot_blocks=hot_blocks, buttons=buttons, rom_aot=rom_aot, buffered=buffered, clocked=clocked,
+                rom,
+                target,
+                eager_flags=eager_flags,
+                runtime=runtime,
+                hot_blocks=hot_blocks,
+                buttons=buttons,
+                rom_aot=rom_aot,
+                buffered=buffered,
+                clocked=clocked,
+                skip_idle=skip_idle,
             )
         )
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
@@ -114,6 +122,9 @@ if __name__ == "__main__":
         action="store_true",
         help="also compile all N/H writes and compare acd_go counters",
     )
+    cli.add_argument(
+        "--skip-idle", action="store_true", help="coalesce unobservable clocked idle intervals"
+    )
     cli.add_argument("--clocked", action="store_true")
     cli.add_argument("--runtime", action="store_true")
     cli.add_argument("--hot-blocks", type=int, default=0)
@@ -124,6 +135,8 @@ if __name__ == "__main__":
     )
     cli.add_argument("--buffered", action="store_true", help="check alternating packed display pages")
     args = cli.parse_args()
+    if args.skip_idle and not args.clocked:
+        cli.error("--skip-idle requires offline --clocked")
     if args.clocked and (not args.runtime or args.hot_blocks):
         cli.error("--clocked requires --runtime without hot blocks")
     if args.rom_aot and not args.runtime:
@@ -136,8 +149,15 @@ if __name__ == "__main__":
     rom = args.rom.read_bytes() if args.rom else pulse()
     result = {
         "runtime" if args.runtime else "default": run(
-            args.acd, rom, target, runtime=args.runtime,
-            rom_aot=args.rom_aot, hot_blocks=args.hot_blocks, buffered=args.buffered, clocked=args.clocked,
+            args.acd,
+            rom,
+            target,
+            runtime=args.runtime,
+            rom_aot=args.rom_aot,
+            hot_blocks=args.hot_blocks,
+            buffered=args.buffered,
+            clocked=args.clocked,
+            skip_idle=args.skip_idle,
             buttons=inputs(args) if args.hot_blocks else b"",
         )
     }

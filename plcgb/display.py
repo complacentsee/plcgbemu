@@ -1,4 +1,4 @@
-"""DMG snapshot viewer. No timing, raster effects or sound."""
+"""DMG snapshot and scanline rendering. No audio or mid-line effects."""
 
 from functools import lru_cache
 
@@ -21,7 +21,7 @@ def tile_rows(pattern):
     return tuple(bytes(tile_pixel(pattern, 0, x, y) for x in range(8)) for y in range(8))
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=16)
 def background(vram, lcd, scroll_y, scroll_x, palette, wy=0, wx=0):
     """Reuse both shade and priority planes while only object RAM changes."""
     indices = bytearray(WIDTH * HEIGHT)
@@ -79,31 +79,73 @@ def pixels(ram):
             if len(lines[y]) < 10:
                 lines[y].append(i)
     for y, visible in enumerate(lines):
-        if not visible:
-            continue
-        claimed = set()
-        for i in sorted(visible, key=lambda i: ram[i + 1]):
-            sy, sx, tile, flags = ram[i : i + 4]
-            if height == 16:
-                # The following 16 rows span an even/odd pair of adjacent tiles.
-                tile &= 0xFE
-            dy = y + 16 - sy
-            for x in range(max(0, sx - 8), min(sx, WIDTH)):
-                if x in claimed:
-                    continue
-                dx = x + 8 - sx
-                index = tile_pixel(
-                    ram,
-                    0x8000 + tile * 16,
-                    7 - dx if flags & 32 else dx,
-                    height - 1 - dy if flags & 64 else dy,
-                )
-                if index:
-                    claimed.add(x)
-                    if not flags & 128 or not bg[WIDTH * y + x]:
-                        out[WIDTH * y + x] = shade(ram[0xFF49 if flags & 16 else 0xFF48], index)
+        if visible:
+            objects(ram, out, bg, visible, y, height, ram[0xFF48], ram[0xFF49])
     return bytes(out)
 
 
-def pgm(ram):
-    return b"P5\n160 144\n255\n" + bytes(255 - 85 * color for color in pixels(ram))
+def objects(ram, out, bg, visible, y, height, obp0, obp1):
+    claimed = set()
+    for i in sorted(visible, key=lambda i: ram[i + 1]):
+        sy, sx, tile, flags = ram[i : i + 4]
+        if height == 16:
+            # The following 16 rows span an even/odd pair of adjacent tiles.
+            tile &= 0xFE
+        dy = y + 16 - sy
+        for x in range(max(0, sx - 8), min(sx, WIDTH)):
+            if x in claimed:
+                continue
+            dx = x + 8 - sx
+            index = tile_pixel(
+                ram,
+                0x8000 + tile * 16,
+                7 - dx if flags & 32 else dx,
+                height - 1 - dy if flags & 64 else dy,
+            )
+            if index:
+                claimed.add(x)
+                if not flags & 128 or not bg[WIDTH * y + x]:
+                    out[WIDTH * y + x] = shade(obp1 if flags & 16 else obp0, index)
+
+
+def scanlines(ram, raster):
+    """Use the LCD controls latched per row, with VRAM and OAM at publication."""
+    if len(raster) != 3 * HEIGHT:
+        raise ValueError("incomplete scanline record")
+    if any(type(word) is not int or not 0 <= word <= 0xFFFFFF for word in raster):
+        raise ValueError("invalid scanline register")
+    if not ram[0xFF40] & 128:
+        return bytes(WIDTH * HEIGHT)
+    out = bytearray(WIDTH * HEIGHT)
+    vram = bytes(ram[0x8000:0xA000])
+    for y in range(HEIGHT):
+        control = raster[y]
+        lcd = control & 255
+        if not lcd & 128:
+            continue
+        palettes = raster[HEIGHT + y]
+        window = raster[2 * HEIGHT + y]
+        # Effective origin accounts for lines where WX hid the window.
+        wy = y - ((window >> 8) & 255) if window & 65536 else HEIGHT
+        if wy < 0:
+            raise ValueError("invalid scanline window row")
+        bg, plane = background(
+            vram,
+            lcd & 0x79,
+            (control >> 8) & 255,
+            (control >> 16) & 255,
+            palettes & 255,
+            wy,
+            window & 255,
+        )
+        out[y * WIDTH : (y + 1) * WIDTH] = plane[y * WIDTH : (y + 1) * WIDTH]
+        if lcd & 2:
+            height = 16 if lcd & 4 else 8
+            visible = [i for i in range(0xFE00, 0xFEA0, 4) if 0 <= y + 16 - ram[i] < height][:10]
+            objects(ram, out, bg, visible, y, height, (palettes >> 8) & 255, (palettes >> 16) & 255)
+    return bytes(out)
+
+
+def pgm(ram, raster=None):
+    frame = pixels(ram) if raster is None else scanlines(ram, raster)
+    return b"P5\n160 144\n255\n" + bytes(255 - 85 * color for color in frame)

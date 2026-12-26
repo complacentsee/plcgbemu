@@ -1,0 +1,721 @@
+"""Optional DMG timing path. One bounded dispatch slot is one four-dot M-cycle.
+
+The same IR drives the offline model and generated Structured Text. Instructions
+retire on the last machine cycle, with additional taken-branch time charged
+before the next fetch. Device clocks keep running during HALT and interrupt entry.
+"""
+
+from functools import lru_cache
+
+from . import decode as d
+from . import runtime as rt
+from .compiler import CY, NH, NZ, PAIRS, PC, SP, A, bit, bus, high, mask, pair, set_pair
+from .ir import Branch, mem
+from .ir import Expr as E
+from .ir import Store as S
+
+DIV, WAIT, STALL = "GbPhase", "GbWait", rt.TICKS
+OP, LO, WORD, WRITE, DATA = rt.OP, rt.LO, rt.WORD, rt.WRITE, rt.DATA
+IF, IE = mem(0xFF0F), mem(0xFFFF)
+TIMA, TMA, TAC = (mem(n) for n in (0xFF05, 0xFF06, 0xFF07))
+LCD, STAT, LY, LYC = (mem(n) for n in (0xFF40, 0xFF41, 0xFF44, 0xFF45))
+DOT, LINE, MODE = "GbDot", "GbLine", "GbMode"
+PENDING = mask(E("AND", IE, IF), 31)
+TAGS = (
+    "GbSprites",
+    "GbObjTiles",
+    "GbPenalty",
+    "GbObjX",
+    "GbObjY",
+    "GbTileMask",
+    "GbSerial",
+    "GbDmaBusy",
+    "GbBlank",
+    "GbLate",
+    "GbStack",
+    "GbStackWord",
+    "GbTaken",
+    "GbFetch",
+    WAIT,
+    "GbBug",
+    "GbEnable",
+    "GbReload",
+    "GbTimerBit",
+    "GbClockHigh",
+    DOT,
+    LINE,
+    MODE,
+    "GbStatLine",
+    "GbWin",
+    "GbWyHit",
+    "GbDma",
+    "GbOrigin",
+    "GbCost",
+    "GbFrameDots",
+)
+# DMG ABC entry phase. The first increment is 14 machine cycles from entry.
+RESET = {DIV: 0xABC8, LINE: 153, DOT: 400, MODE: 1, "GbLines": 0xCF}
+IO = {
+    0xFF02: 0x7E,
+    0xFF04: 0xAB,
+    0xFF07: 0xF8,
+    0xFF0F: 0xE1,
+    0xFF41: 0x85,
+    0xFF46: 255,
+    0xFF11: 0xBF,
+    0xFF12: 0xF3,
+    0xFF24: 0x77,
+    0xFF25: 0xF3,
+    0xFF26: 0xF1,
+}
+# Unconnected pins read high. The APU itself remains silent.
+UNUSED = {
+    **{
+        i: 255
+        for i in (
+            *range(0xFF08, 0xFF0F),
+            *range(0xFF27, 0xFF30),
+            *range(0xFF4C, 0xFF80),
+            0xFF03,
+            0xFF15,
+            0xFF1F,
+        )
+    },
+    0xFF02: 126,
+    0xFF07: 248,
+    0xFF0F: 224,
+    0xFF10: 128,
+    0xFF11: 63,
+    0xFF13: 255,
+    0xFF14: 191,
+    0xFF16: 63,
+    0xFF18: 255,
+    0xFF19: 191,
+    0xFF1A: 127,
+    0xFF1B: 255,
+    0xFF1C: 159,
+    0xFF1D: 255,
+    0xFF1E: 191,
+    0xFF20: 255,
+    0xFF23: 191,
+    0xFF26: 112,
+}
+for address, bits in UNUSED.items():
+    IO[address] = IO.get(address, 0) | bits
+
+
+def eq(a, b):
+    return E("=", a, b)
+
+
+def ne(a, b):
+    return E("<>", a, b)
+
+
+def both(a, b):
+    return E("AND", a, b)
+
+
+def either(a, b):
+    return E("OR", a, b)
+
+
+def inc(tag, amount=1):
+    return S(tag, E("+", tag, amount))
+
+
+def request(flag):
+    return S(IF, either(IF, flag))
+
+
+def timer_edge():
+    # A change of TAC or DIV can also drive the selected bit low.
+    level = both(DIV, "GbTimerBit")
+    advance = Branch(eq(TIMA, 255), [S(TIMA, 0), S("GbReload", 1)], [inc(TIMA)])
+    return [
+        Branch(both(ne("GbClockHigh", 0), eq(level, 0)), [advance], []),
+        S("GbClockHigh", level),
+    ]
+
+
+def timer_clock():
+    return [
+        Branch(eq("GbReload", 1), [S(TIMA, TMA), request(4), S("GbReload", 2)], [S("GbReload", 0)]),
+        S(DIV, mask(E("+", DIV, 4), 65535)),
+        S(mem(0xFF04), high(DIV)),
+        Branch(ne("GbTimerBit", 0), timer_edge(), []),
+        # The unconnected serial input reads high on each internal clock.
+        Branch(
+            both(ne("GbSerial", 0), eq(mask(DIV, 511), 0)),
+            [
+                inc("GbSerial", -1),
+                S(mem(0xFF01), either(mask(E("*", mem(0xFF01), 2)), 1)),
+                Branch(eq("GbSerial", 0), [S(mem(0xFF02), mask(mem(0xFF02), 127)), request(8)], []),
+            ],
+            [],
+        ),
+    ]
+
+
+def timer_store():
+    select = [S("GbTimerBit", 0)]
+    for code, bit_value in enumerate((512, 8, 32, 128), 4):
+        select.append(Branch(eq(mask(DATA, 7), code), [S("GbTimerBit", bit_value)], []))
+    return [
+        Branch(eq(WRITE, 0xFF04), [S(DIV, 0), S(DATA, 0), *timer_edge()], []),
+        Branch(
+            eq(WRITE, 0xFF05), [Branch(eq("GbReload", 2), [S(DATA, TIMA)], [S("GbReload", 0)])], []
+        ),
+        Branch(both(eq(WRITE, 0xFF06), eq("GbReload", 2)), [S(TIMA, DATA)], []),
+        Branch(eq(WRITE, 0xFF07), [*select, *timer_edge()], []),
+    ]
+
+
+def active_stat():
+    # All four sources feed a single interrupt line, including transitions
+    # where two enabled conditions overlap.
+    sources = either(
+        both(ne(mask(STAT, 64), 0), eq(LY, LYC)),
+        either(
+            both(eq(MODE, 0), ne(mask(STAT, 8), 0)),
+            either(
+                both(eq(MODE, 1), ne(mask(STAT, 16), 0)),
+                both(either(eq(MODE, 2), both(eq(LINE, 144), eq(DOT, 0))), ne(mask(STAT, 32), 0)),
+            ),
+        ),
+    )
+    return [
+        S(STAT, either(either(mask(STAT, 120), 128), MODE)),
+        Branch(eq(LY, LYC), [S(STAT, either(STAT, 4))], []),
+        Branch(
+            both(ne(mask(LCD, 128), 0), sources),
+            [Branch(eq("GbStatLine", 0), [request(2)], []), S("GbStatLine", 1)],
+            [S("GbStatLine", 0)],
+        ),
+    ]
+
+
+def stat_edge():
+    # With LCD disabled the coincidence latch and its edge history freeze.
+    return [Branch(ne(mask(LCD, 128), 0), active_stat(), [S(STAT, mask(STAT, 252))])]
+
+
+def packed(a, b, c):
+    return E("+", a, E("+", E("*", b, 256), E("*", c, 65536)))
+
+
+def capture():
+    # Three positive DINTs per visible line. A hidden window doesn't
+    # consume a row. Keep that count independent of later WY writes.
+    window = both(eq(mask(LCD, 33), 33), both(eq("GbWyHit", 1), E("<", mem(0xFF4B), 167)))
+
+    def emit(n, word):
+        return S(E("table", E("+", LINE, 144 * n), "GbRaster"), word)
+
+    return [
+        emit(0, packed(LCD, mem(0xFF42), mem(0xFF43))),
+        emit(1, packed(mem(0xFF47), mem(0xFF48), mem(0xFF49))),
+        Branch(window, [emit(2, packed(mem(0xFF4B), "GbWin", 1)), inc("GbWin")], [emit(2, 0)]),
+    ]
+
+
+def scan_objects():
+    # Mode 2 inspects two OAM entries per M-cycle. Each of the first ten
+    # intersecting objects costs six dots, plus the wait for its BG tile
+    # fetch on the first use of that tile. Offscreen objects still count.
+    actions = [Branch(eq(DOT, 4), [S("GbSprites", 0), S("GbObjTiles", 0), S("GbPenalty", 0)], [])]
+    for offset in (0, 4):
+        addr = E("+", 0xFE00 - 8 + offset, E("*", DOT, 2))
+        height = E("+", 8, E("*", mask(LCD, 4), 2))
+        actions.append(
+            Branch(
+                both(ne(mask(LCD, 2), 0), E("<", "GbSprites", 10)),
+                [
+                    S("GbObjY", E("-", E("+", LINE, 16), mem(addr))),
+                    Branch(
+                        both(E(">", "GbObjY", -1), E("<", "GbObjY", height)),
+                        [
+                            inc("GbSprites"),
+                            S("GbObjX", mem(E("+", addr, 1))),
+                            Branch(
+                                E("<", "GbObjX", 168),
+                                [
+                                    inc("GbPenalty", 6),
+                                    inc("GbObjX", mask(mem(0xFF43), 7)),
+                                    S(
+                                        "GbTileMask",
+                                        E("table", E("/", mask("GbObjX", 248), 8), "GbTileBits"),
+                                    ),
+                                    Branch(
+                                        eq(both("GbObjTiles", "GbTileMask"), 0),
+                                        [
+                                            S("GbObjTiles", either("GbObjTiles", "GbTileMask")),
+                                            Branch(
+                                                E("<", mask("GbObjX", 7), 5),
+                                                [inc("GbPenalty", E("-", 5, mask("GbObjX", 7)))],
+                                                [],
+                                            ),
+                                        ],
+                                        [],
+                                    ),
+                                ],
+                                [],
+                            ),
+                        ],
+                        [],
+                    ),
+                ],
+                [],
+            )
+        )
+    return actions
+
+
+def lcd_clock():
+    next_line = [
+        S(DOT, 0),
+        inc(LINE),
+        Branch(eq(LINE, 154), [S(LINE, 0), S("GbWin", 0), S("GbWyHit", 0)], []),
+        S(LY, LINE),
+        Branch(E("<", LINE, 144), [S(MODE, 2)], [S(MODE, 1)]),
+        Branch(eq(LINE, 144), [request(1), S("GbYield", 1), S("GbFrameDots", 0)], []),
+        *stat_edge(),
+        # LY and the mode-2 interrupt change one M-cycle before the
+        # CPU sees mode 2 and the new comparison bit in STAT.
+        Branch(E("<", LINE, 144), [S(STAT, mask(STAT, 248))], []),
+    ]
+    return [
+        inc("GbFrameDots", 4),
+        Branch(
+            ne(mask(LCD, 128), 0),
+            [
+                Branch(ne("GbLate", 0), [S("GbLate", 0), S(STAT, mask(STAT, 252))], []),
+                inc(DOT, 4),
+                Branch(eq(DOT, 456), next_line, []),
+                Branch(
+                    E("<", LINE, 144),
+                    [
+                        Branch(rt.within(DOT, 4, 81), scan_objects(), []),
+                        Branch(
+                            eq(DOT, 4),
+                            [*stat_edge(), Branch(eq(LY, mem(0xFF4A)), [S("GbWyHit", 1)], [])],
+                            [],
+                        ),
+                        Branch(
+                            eq(DOT, 84),
+                            [
+                                S(MODE, 3),
+                                *stat_edge(),
+                                *capture(),
+                                S(
+                                    "GbBlank",
+                                    E("+", 252, mask(E("+", mask(mem(0xFF43), 7), 3), 12)),
+                                ),
+                                inc("GbBlank", mask("GbPenalty", 252)),
+                            ],
+                            [],
+                        ),
+                        Branch(
+                            both(eq(DOT, "GbBlank"), eq(MODE, 3)),
+                            [S(MODE, 0), *stat_edge(), S(STAT, either(STAT, 3)), S("GbLate", 1)],
+                            [],
+                        ),
+                    ],
+                    [Branch(both(eq(LINE, 153), eq(DOT, 4)), [S(LY, 0), *stat_edge()], [])],
+                ),
+            ],
+            [Branch(E(">", "GbFrameDots", 70223), [S("GbFrameDots", 0), S("GbYield", 1)], [])],
+        ),
+    ]
+
+
+def locked(addr, writing=False):
+    oam = either(E(">", MODE, 1), eq("GbLate", 1))
+    if writing:
+        oam = both(oam, ne(DOT, 80))
+        oam = both(oam, either(ne(DOT, 0), ne(MODE, 2)))
+    vram = either(eq(MODE, 3), eq("GbLate", 1))
+    if not writing:
+        vram = either(vram, both(eq(MODE, 2), eq(DOT, 80)))
+    return either(
+        both(rt.within(addr, 0xFE00, 0xFEA0), either(eq("GbDmaBusy", 1), oam)),
+        both(rt.within(addr, 0x8000, 0xA000), vram),
+    )
+
+
+def read_port(offset):
+    return [
+        Branch(locked(rt.ADDR), [S(DATA, 255)], []),
+        Branch(eq(rt.ADDR, 0xFF00), bus(0xFF00, dest=DATA), []),
+    ]
+
+
+def lcd_store():
+    restart = [
+        S(DOT, 0),
+        S(LINE, 0),
+        S(LY, 0),
+        S("GbWin", 0),
+        S("GbWyHit", 0),
+        S(MODE, 0),
+        S("GbLate", 0),
+        S("GbBlank", 0),
+        Branch(
+            ne(mask(DATA, 128), 0),
+            [S(DOT, 4), bit("GbWyHit", eq(mem(0xFF4A), 0)), *scan_objects()],
+            [],
+        ),
+    ]
+    return [
+        Branch(both(eq(WRITE, 0xFF40), ne(mask(DATA, 128), mask(LCD, 128))), restart, []),
+        Branch(eq(WRITE, 0xFF44), [S(DATA, LY)], []),
+        Branch(eq(WRITE, 0xFF41), [S(DATA, either(mask(DATA, 120), mask(STAT, 7)))], []),
+        Branch(
+            eq(WRITE, 0xFF46),
+            [Branch(ne("GbDma", 0), [S("GbDmaBusy", 1)], []), S("GbDma", 162)],
+            [],
+        ),
+    ]
+
+
+def write_bus():
+    regular = either(
+        rt.within(WRITE, 0x8000, 0xA000),
+        either(rt.within(WRITE, 0xC000, 0xFEA0), E(">", WRITE, 0xFEFF)),
+    )
+    return [
+        Branch(
+            either(regular, both(rt.within(WRITE, 0xA000, 0xC000), eq("GbRam", 1))),
+            [
+                Branch(rt.within(WRITE, 0xE000, 0xFE00), [inc(WRITE, -8192)], []),
+                Branch(
+                    rt.within(WRITE, 0xFF00, 0xFF80),
+                    [
+                        S(DATA, either(DATA, E("table", mask(WRITE), "GbUnused"))),
+                        Branch(
+                            eq(WRITE, 0xFF02),
+                            [
+                                Branch(
+                                    eq(mask(DATA, 129), 129), [S("GbSerial", 8)], [S("GbSerial", 0)]
+                                )
+                            ],
+                            [],
+                        ),
+                        Branch(eq(WRITE, 0xFF00), [S(DATA, mask(DATA, 48))], []),
+                        Branch(rt.within(WRITE, 0xFF04, 0xFF08), timer_store(), []),
+                        Branch(rt.within(WRITE, 0xFF40, 0xFF47), lcd_store(), []),
+                    ],
+                    [],
+                ),
+                Branch(locked(WRITE, True), [], [S(mem(WRITE), DATA)]),
+                Branch(rt.within(WRITE, 0xFF40, 0xFF46), stat_edge(), []),
+            ],
+            [
+                Branch(
+                    both(E("<", WRITE, 0x2000), ne(mem(0x147), 0)),
+                    [bit("GbRam", eq(mask(DATA, 15), 10))],
+                    [],
+                ),
+                # MBC5 can map bank zero into the upper ROM window. This profile
+                # only supports fixed banks, so reject that remap explicitly.
+                Branch(
+                    both(
+                        E(">", mem(0x147), 3),
+                        both(rt.within(WRITE, 0x2000, 0x3000), eq(mask(DATA, 1), 0)),
+                    ),
+                    [S(rt.FAULT, 2)],
+                    [],
+                ),
+            ],
+        )
+    ]
+
+
+def dma_clock():
+    # One startup cycle followed by 160 byte transfers.
+    return [
+        Branch(
+            ne("GbDma", 0),
+            [
+                inc("GbDma", -1),
+                Branch(E("<", "GbDma", 161), [bit("GbDmaBusy", ne("GbDma", 0))], []),
+                Branch(
+                    E("<", "GbDma", 160),
+                    [
+                        S("GbOrigin", E("*", mem(0xFF46), 256)),
+                        Branch(E(">", "GbOrigin", 0xDFFF), [inc("GbOrigin", -8192)], []),
+                        S(
+                            mem(E("-", 0xFE9F, "GbDma")),
+                            mem(E("+", "GbOrigin", E("-", 159, "GbDma"))),
+                        ),
+                    ],
+                    [],
+                ),
+            ],
+            [],
+        )
+    ]
+
+
+def operation(op):
+    if op == 0xFB:
+        return [S("GbEnable", 1)]
+    if op == 0xF3:
+        return [S("GbEnable", 0), S("GbIME", 0)]
+    if op == d.HALT:
+        return [Branch(both(ne(PENDING, 0), eq("GbIME", 0)), [S("GbBug", 1)], [S("GbHalted", 1)])]
+    if op == 0xCB:
+        return rt.prefix(port=read_port, charge=False)
+    if op == 0x08:
+        # The low byte was written on the penultimate cycle.
+        return rt.access(mask(E("+", WORD, 1), 65535), high(SP))
+    if op == 0x31:
+        return [S(SP, WORD)]
+    if op in d.PUSH or op == 0xF5:
+        return [S("GbStack", 0)]
+    if op in d.POP:
+        return set_pair(PAIRS[(op >> 4) & 3], "GbStackWord")
+    if op == 0xF1:
+        return [
+            S(A, high("GbStackWord")),
+            S(NH, mask("GbStackWord", 96)),
+            bit(NZ, eq(mask("GbStackWord", 128), 0)),
+            S(CY, E("/", mask("GbStackWord", 16), 16)),
+        ]
+    if op in d.RET | d.RST | d.CALLS:
+        dest = "GbStackWord" if op in d.RET else op & 56 if op in d.RST else WORD
+        return [
+            Branch(eq("GbTaken", 1), [S(PC, dest), *([S("GbIME", 1)] if op == d.RETI else [])], [])
+        ]
+    if op in d.JR:
+        return rt.control(op, polling=False)
+    return rt.opcode(op, rt.SIZES[op], port=read_port)
+
+
+def dispatch():
+    groups = {}
+    for op in sorted(rt.SIZES):
+        groups.setdefault(op & 240, {})[op] = operation(op)
+    return rt.Case(mask(OP, 240), {k: [rt.Case(OP, v)] for k, v in groups.items()})
+
+
+def descriptor(op):
+    if op not in rt.SIZES:
+        return (5 << 24) + (op << 16)
+    return ((rt.clocks(op) + rt.SIZES[op]) << 24) + (op << 16)
+
+
+def tables(rom, rom_aot):
+    data = {
+        "GbTileBits": [1 << i for i in range(22)],
+        "GbStackOps": stack_plan()[1],
+        "GbUnused": [UNUSED.get(0xFF00 + i, 0) for i in range(128)],
+        "GbTiming": [descriptor(i) for i in range(256)],
+    }
+    if rom_aot:
+        # Prelink every PC, including overlapping targets. Low 16 bits
+        # hold operands. The upper half holds opcode, size and latency.
+        entries = [0] * 16384
+        plans = {}
+        for pc, op in enumerate(rom):
+            end = pc + rt.SIZES.get(op, 1)
+            word = descriptor(op) + int.from_bytes(rom[pc + 1 : end], "little")
+            idx = plans.setdefault(word, len(plans))
+            entries[pc // 2] |= idx << (16 * (pc % 2))
+        data.update(GbEntry=entries, GbPlan=list(plans))
+    return data
+
+
+@lru_cache(maxsize=1)
+def stack_plan():
+    # The return address is fixed after decoding, even when SP aliases IE.
+    # Push high then low. RET spends its final cycle loading PC.
+    arms = {}
+    conditions = (ne(NZ, 0), eq(NZ, 0), eq(CY, 0), ne(CY, 0))
+    for op in sorted(d.POP | d.PUSH | d.CALLS | d.RET | d.RST | {0xF1, 0xF5}):
+        if op in d.POP | {0xF1}:
+            plan = [S("GbStack", 2)]
+        elif op in d.RET:
+            plan = [S("GbStack", 3)]
+        else:
+            plan = [S("GbStack", 1)]
+            if op == 0xF5:
+                plan.extend(
+                    [
+                        S("GbStackWord", packed(NH, A, 0)),
+                        inc("GbStackWord", E("*", CY, 16)),
+                        Branch(eq(NZ, 0), [inc("GbStackWord", 128)], []),
+                    ]
+                )
+            else:
+                plan.append(S("GbStackWord", pair(PAIRS[(op >> 4) & 3]) if op in d.PUSH else PC))
+        if op in (d.CALLS | d.RET) - {d.CALL, 0xC9, d.RETI}:
+            plan = [Branch(conditions[(op >> 3) & 3], [inc(WAIT, 12), *plan], [S("GbTaken", 0)])]
+        arms[op] = plan
+    return [
+        S("GbTaken", 1),
+        S("GbStack", 0),
+        Branch(ne(E("table", OP, "GbStackOps"), 0), [rt.Case(OP, arms)], []),
+    ], [int(op in arms) for op in range(256)]
+
+
+def stack_bus():
+    # Use the ordinary mapped bus, including wrapping, echo RAM, DIV and DMA.
+    pos = E("-", WAIT, 4)
+    return [
+        Branch(
+            eq("GbStack", 1),
+            [Branch(E("<", WAIT, 9), push_byte(WAIT), [])],
+            [
+                S("GbFetch", WAIT),
+                Branch(eq("GbStack", 3), [S("GbFetch", pos)], []),
+                Branch(
+                    rt.within("GbFetch", 1, 9),
+                    [
+                        *rt.access(SP, dest=DATA, port=read_port),
+                        S(SP, mask(E("+", SP, 1), 65535)),
+                        Branch(
+                            eq("GbFetch", 8),
+                            [S("GbStackWord", DATA)],
+                            [inc("GbStackWord", E("*", DATA, 256))],
+                        ),
+                    ],
+                    [],
+                ),
+            ],
+        )
+    ]
+
+
+def push_byte(remaining):
+    return [
+        S(SP, mask(E("-", SP, 1), 65535)),
+        S(WRITE, SP),
+        Branch(eq(remaining, 8), [S(DATA, high("GbStackWord"))], [S(DATA, mask("GbStackWord"))]),
+    ]
+
+
+def fetch_byte(dest, n):
+    address = mask(E("+", PC, n), 65535)
+    return [
+        S(rt.ADDR, address),
+        Branch(rt.within(rt.ADDR, 0xE000, 0xFE00), [inc(rt.ADDR, -8192)], []),
+        S(dest, mem(rt.ADDR)),
+        Branch(
+            both(
+                rt.within(rt.ADDR, 0xFE00, 0xFEA0),
+                both(E(">", "GbDma", 1 + n), either(eq("GbDmaBusy", 1), E("<", "GbDma", 162 + n))),
+            ),
+            [S(dest, 255)],
+            [],
+        ),
+    ]
+
+
+def fetch(rom_aot):
+    # Address translation for executable echo RAM is handled on each read.
+    raw = [
+        *fetch_byte(OP, 0),
+        S("GbCost", E("table", OP, "GbTiming")),
+        *fetch_byte(LO, 1),
+        *fetch_byte(WORD, 2),
+        S(WORD, E("+", LO, E("*", WORD, 256))),
+        Branch(eq("GbBug", 1), [S(WORD, E("+", OP, E("*", LO, 256))), S(LO, OP)], []),
+    ]
+    if rom_aot:
+        index = E("/", mask(PC, 32766), 2)
+        lookup = [
+            S("GbCost", E("table", index, "GbEntry")),
+            Branch(
+                eq(mask(PC, 1), 1), [S("GbCost", E("/", mask("GbCost", 0x7FFF0000), 65536))], []
+            ),
+            S("GbCost", E("table", mask("GbCost", 32767), "GbPlan")),
+            S(OP, E("/", mask("GbCost", 0xFF0000), 65536)),
+            S(WORD, mask("GbCost", 65535)),
+            S(LO, mask(WORD)),
+        ]
+        raw = [Branch(both(E("<", PC, 32766), eq("GbBug", 0)), lookup, raw)]
+    return [
+        *raw,
+        S("GbCost", E("/", mask("GbCost", 0x7F000000), 16777216)),
+        S(WAIT, mask("GbCost", 252)),
+        Branch(
+            both(eq(OP, 0xCB), eq(mask(LO, 7), 6)),
+            [Branch(eq(mask(LO, 192), 64), [S(WAIT, 12)], [S(WAIT, 16)])],
+            [],
+        ),
+        S(PC, mask(E("+", PC, E("-", mask("GbCost", 3), "GbBug")), 65535)),
+        S("GbBug", 0),
+        *stack_plan()[0],
+    ]
+
+
+def enter_irq():
+    # Only interrupt entry can stall longer than four dots here. A taken
+    # JP or JR uses the last idle cycle alone. Resolve the vector between
+    # the two writes, since the high byte can change IE and cancel entry.
+    select = [S(PC, 0)]
+    for i in reversed(range(5)):
+        select = [
+            Branch(
+                ne(mask(PENDING, 1 << i), 0),
+                [S(IF, mask(IF, 255 - (1 << i))), S(PC, 0x40 + i * 8)],
+                select,
+            )
+        ]
+    return [
+        Branch(eq(STALL, 12), push_byte(8), []),
+        Branch(eq(STALL, 8), [*select, *push_byte(4)], []),
+        inc(STALL, -4),
+    ]
+
+
+def boundary(rom_aot):
+    return [
+        Branch(ne(PENDING, 0), [S("GbHalted", 0)], []),
+        Branch(
+            both(ne(PENDING, 0), eq("GbIME", 1)),
+            [S("GbIME", 0), S("GbEnable", 0), S("GbBug", 0), S(STALL, 20), S("GbStackWord", PC)],
+            [Branch(eq("GbHalted", 0), fetch(rom_aot), [])],
+        ),
+    ]
+
+
+def retire():
+    return [
+        Branch(eq("GbEnable", 1), [S("GbIME", 1), S("GbEnable", 0)], []),
+        dispatch(),
+    ]
+
+
+@lru_cache(maxsize=2)
+def step(rom_aot=False):
+    # Sample the divider before checking IF. DMA and LCD changes then
+    # precede this cycle's data access. WAIT survives a VBlank yield.
+    return [
+        *bus(0xFF00, dest="GbJoy"),
+        Branch(ne(mask(both("GbLines", E("XOR", "GbJoy", 15)), 15), 0), [request(16)], []),
+        S("GbLines", "GbJoy"),
+        S(WRITE, 0),
+        *timer_clock(),
+        Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot), []),
+        *lcd_clock(),
+        *dma_clock(),
+        Branch(
+            ne(STALL, 0),
+            enter_irq(),
+            [
+                Branch(
+                    ne(WAIT, 0),
+                    [
+                        Branch(ne("GbStack", 0), stack_bus(), []),
+                        Branch(both(eq(OP, 8), eq(WAIT, 8)), rt.access(WORD, mask(SP)), []),
+                        inc(WAIT, -4),
+                        Branch(eq(WAIT, 0), retire(), []),
+                    ],
+                    [],
+                )
+            ],
+        ),
+        Branch(ne(WRITE, 0), write_bus(), []),
+    ]

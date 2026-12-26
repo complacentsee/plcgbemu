@@ -85,7 +85,7 @@ func streamTable(c *tablePLC, keys string) error {
 	s.fast.multi = nil // No multi-service request, including on attach.
 	input := bytes.NewBuffer(make([]byte, 32768))
 	input.WriteString(keys)
-	return stream(c, input, io.Discard, time.Second, false, s.fast)
+	return stream(c, input, io.Discard, time.Second, false, false, s.fast)
 }
 
 func TestDataTableStream(t *testing.T) {

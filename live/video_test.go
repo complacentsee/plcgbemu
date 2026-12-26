@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -110,7 +111,7 @@ func TestStreamStartsFreshOnce(t *testing.T) {
 	input.WriteString("1\n0\n")
 	var out bytes.Buffer
 	v := newPLC(0)
-	if err := stream(v, input, &out, time.Second, false, nil); err != nil {
+	if err := stream(v, input, &out, time.Second, false, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	dec := json.NewDecoder(&out)
@@ -142,5 +143,44 @@ func TestWindowCoordinatesFollowIncrementalFrames(t *testing.T) {
 	v.mem[0xff4a] = -1
 	if _, err := s.advance(0); err == nil {
 		t.Fatal("accepted invalid coordinate")
+	}
+}
+
+type rasterPLC struct {
+	*videoPLC
+	reads int
+	race  bool
+}
+
+func (v *rasterPLC) Read(name string, dst any) error {
+	var start int
+	if _, err := fmt.Sscanf(name, "GbRaster[%d]", &start); err == nil {
+		data := dst.([]int32)
+		if start != 108*v.reads || len(data) != 108 {
+			return fmt.Errorf("unexpected raster chunk at %d", start)
+		}
+		for i := range data {
+			data[i] = int32(start + i)
+		}
+		v.reads++
+		if v.race && v.reads == 4 {
+			v.regs["GbCommand"]++
+		}
+		return nil
+	}
+	return v.videoPLC.Read(name, dst)
+}
+
+func TestRasterCommandGuard(t *testing.T) {
+	for _, race := range []bool{false, true} {
+		v := &rasterPLC{videoPLC: newPLC(513), race: race}
+		s := session{c: v, limit: time.Second, clocked: true}
+		frame, err := s.capture(513, false)
+		if v.reads != 4 || (err != nil) != race {
+			t.Fatalf("raster guard reads=%d race=%v err=%v", v.reads, race, err)
+		}
+		if !race && (len(frame.Raster) != 432 || frame.Raster[431] != 431 || frame.Requests != s.requests) {
+			t.Fatal("incomplete raster or uncounted requests")
+		}
 	}
 }

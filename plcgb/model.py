@@ -1,6 +1,6 @@
 """Execute translated blocks off-device, with the same scan and request limits."""
 
-from . import romcode, timer
+from . import cycle, romcode, timer
 from . import runtime as engine
 from .compiler import SCALARS, compile_rom
 from .decode import ENTRY
@@ -27,15 +27,25 @@ def reset_registers(checksum):
 
 class Machine:
     def __init__(
-        self, rom, schedule=DEFAULT.schedule, *, eager_flags=False, runtime=False, rom_aot=False
+        self,
+        rom,
+        schedule=DEFAULT.schedule,
+        *,
+        eager_flags=False,
+        runtime=False,
+        rom_aot=False,
+        clocked=False,
     ):
+        self.clocked = clocked
+        if clocked and not runtime:
+            raise ValueError("clocked execution requires runtime mode")
         if rom_aot and not runtime:
             raise ValueError("ROM translation requires runtime mode")
         self.schedule = schedule
         rom = bytes(rom)
         self.runtime = runtime
         if runtime:
-            engine.validate(rom)
+            engine.validate(rom, clocked=clocked)
             self.code = {}
         else:
             self.code = compile_rom(rom, eager_flags=eager_flags)
@@ -43,21 +53,37 @@ class Machine:
         self.state.update(reset_registers(rom[0x14D]))
         if runtime:
             self.state.update(dict.fromkeys(engine.TAGS, 0))
-            if rom_aot:
+            if clocked:
+                self.state.update(dict.fromkeys(cycle.TAGS, 0))
+                self.state.update(cycle.tables(rom, rom_aot), GbRaster=[0] * 432)
+                from .cycle_eval import compile_step
+
+                self.cycle_step = compile_step(rom_aot)
+                self.actions = cycle.step(rom_aot)
+            elif rom_aot:
                 image = romcode.compile_image(rom)
                 self.state.update(image.tables())
                 self.actions = image.step()
             else:
                 self.actions = engine.step()
         self.state.update(dict.fromkeys(timer.TAGS, 0))
+        if clocked:
+            self.state.update(cycle.RESET)
         self.mem = bytearray(65536)
         self.mem[:32768] = rom[:32768]
         self.state.update(GbRom=rom, GbOffset=0)
-        for address, byte in IO.items():
+        for address, byte in (IO | cycle.IO if clocked else IO).items():
             self.mem[address] = byte
         self.state["GbMem"] = self.mem
         self.scans = self.blocks = 0
         self.visited = set()
+
+    def pixels(self):
+        from .display import pixels, scanlines
+
+        if self.clocked:
+            return scanlines(self.mem, self.state["GbRaster"])
+        return pixels(self.mem)
 
     def frame(self, keys=0, *, on_step=None):
         """Run until the guest's next frame boundary. First call initializes."""
@@ -104,11 +130,18 @@ class Machine:
                     if on_step is not None:
                         on_step(state)
                     pc = state["GbPC"]
-                    self.visited.add(pc)
-                    for action in actions:
-                        action.run(state)
+                    if not self.clocked or not state["GbWait"]:
+                        self.instruction_pc = pc
+                        self.visited.add(pc)
+                    if self.clocked:
+                        self.cycle_step(state)
+                    else:
+                        for action in actions:
+                            action.run(state)
                     if state["GbFault"]:
-                        raise RuntimeError(f"fault {state['GbFault']} at ${pc:04X}")
+                        raise RuntimeError(
+                            f"fault {state['GbFault']} at ${self.instruction_pc:04X}"
+                        )
                     if state["GbYield"]:
                         return
         state["GbFault"] = 5

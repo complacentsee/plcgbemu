@@ -9,7 +9,6 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from plcgb.decode import Unsupported
-from plcgb.display import pixels
 from plcgb.model import Machine
 from plcgb.target import Schedule
 
@@ -42,14 +41,16 @@ class Result(Exception):
     """Stop at a test ROM breakpoint before the serial transfer begins."""
 
 
-def run(rom, *, rom_aot=False):
+def run(rom, *, rom_aot=False, clocked=False):
     count = 0
 
     def observe(state):
         nonlocal count
-        if count >= LIMIT:
+        if count >= LIMIT * (32 if clocked else 1):
             raise Result("timeout")
         count += 1
+        if clocked and (state["GbWait"] or state["GbTicks"]):
+            return
         pc = state["GbPC"]
         if not state["GbHalted"] and pc < len(rom) and rom[pc] == 0x40:
             signature = tuple(state["Gb" + r] for r in "BCDEHL")
@@ -57,11 +58,11 @@ def run(rom, *, rom_aot=False):
                 raise Result("pass" if signature == PASS else "fail")
 
     try:
-        machine = Machine(rom, Schedule(16, 2048), runtime=True, rom_aot=rom_aot)
+        machine = Machine(rom, Schedule(16, 2048), runtime=True, rom_aot=rom_aot, clocked=clocked)
     except Unsupported:
         return "unsupported", 0
     try:
-        for _ in range(64):
+        for _ in range(512 if clocked else 64):
             machine.frame(on_step=observe)
         return "timeout", count
     except Result as result:
@@ -79,16 +80,16 @@ ACID_ROM = "464e14b7d42e7feea0b7ede42be7071dc88913f75b9ffa444299424b63d1dff1"
 ACID_FRAME = "f844ea760a6f1fe137f7f992c7ab1c72d34c7fcd3a807b4174a78eb04a32a458"
 
 
-def acid2(rom, *, rom_aot=False):
+def acid2(rom, *, rom_aot=False, clocked=False):
     if sha256(rom).hexdigest() != ACID_ROM:
         raise ValueError("expected dmg-acid2 v1.0")
-    machine = Machine(rom, runtime=True, rom_aot=rom_aot)
+    machine = Machine(rom, runtime=True, rom_aot=rom_aot, clocked=clocked)
     for _ in range(64):
         try:
             machine.frame()
         except RuntimeError as error:
             return str(error)
-        if sha256(pixels(machine.mem)).hexdigest() == ACID_FRAME:
+        if sha256(machine.pixels()).hexdigest() == ACID_FRAME:
             return "pass"
     return "no matching snapshot"
 
@@ -96,6 +97,7 @@ def acid2(rom, *, rom_aot=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--clocked", action="store_true", help="test the M-cycle execution path")
     parser.add_argument("--report", type=Path, help="write the observed results to JSON")
     parser.add_argument("--strict", action="store_true", help="require every ROM to pass")
     parser.add_argument(
@@ -105,8 +107,8 @@ def main():
     result = {}
     mismatch = []
     for name, rom in cartridges(args.archive.read_bytes()):
-        runtime = run(rom)
-        compiled = run(rom, rom_aot=True)
+        runtime = run(rom, clocked=args.clocked)
+        compiled = run(rom, rom_aot=True, clocked=args.clocked)
         if runtime != compiled:
             mismatch.append(name)
         result[name] = runtime[0]
@@ -116,18 +118,19 @@ def main():
     print(len(result), "DMG acceptance tests", dict(Counter(result.values())))
     if args.report:
         args.report.write_text(json.dumps(result, indent=2) + "\n")
-    expected = json.loads(BASELINE.read_text())
+    baseline = BASELINE.with_name("mooneye-clocked.json") if args.clocked else BASELINE
+    expected = json.loads(baseline.read_text())
     changes = sorted(k for k in result.keys() | expected.keys() if result.get(k) != expected.get(k))
     if changes:
         raise SystemExit("Review changed results for " + ", ".join(changes))
     display = "pass"
     if args.acid2:
         rom = args.acid2.read_bytes()
-        display = acid2(rom)
-        if display != acid2(rom, rom_aot=True):
+        display = acid2(rom, clocked=args.clocked)
+        if display != acid2(rom, rom_aot=True, clocked=args.clocked):
             raise SystemExit("dmg-acid2 runtime/AOT mismatch")
         print("dmg-acid2", display)
-        if display not in ("pass", "fault 6 at $021D"):
+        if display != "pass" and (args.clocked or display != "fault 6 at $021D"):
             raise SystemExit("Review changed display result")
     if args.strict and (set(result.values()) != {"pass"} or display != "pass"):
         raise SystemExit("Some tests did not pass")

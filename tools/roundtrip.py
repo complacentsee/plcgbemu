@@ -57,7 +57,7 @@ def validate(source, exported, rom, report):
         bytes.fromhex(raw.text) == b"".join(b.to_bytes(4, "little") for b in expected),
         "cartridge bytes changed",
     )
-    for name in ("GbEntry", "GbPlan"):
+    for name in ("GbEntry", "GbPlan", "GbTiming", "GbUnused", "GbStackOps", "GbTileBits"):
         tag = source.find(f'.//Tag[@Name="{name}"]')
         if tag is not None:
             words = [int(x.get("Value")) for x in tag.iter("Element")]
@@ -74,7 +74,7 @@ def validate(source, exported, rom, report):
 
 def run(
     acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False,
-    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False,
+    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False, clocked=False,
 ):
     with TemporaryDirectory() as folder:
         path = Path(folder)
@@ -83,7 +83,7 @@ def run(
         src.write_bytes(
             project(
                 rom, target, eager_flags=eager_flags, runtime=runtime,
-                hot_blocks=hot_blocks, buttons=buttons, rom_aot=rom_aot, buffered=buffered,
+                hot_blocks=hot_blocks, buttons=buttons, rom_aot=rom_aot, buffered=buffered, clocked=clocked,
             )
         )
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
@@ -114,6 +114,7 @@ if __name__ == "__main__":
         action="store_true",
         help="also compile all N/H writes and compare acd_go counters",
     )
+    cli.add_argument("--clocked", action="store_true")
     cli.add_argument("--runtime", action="store_true")
     cli.add_argument("--hot-blocks", type=int, default=0)
     add_inputs(cli, default="..RRRRLL")
@@ -123,6 +124,8 @@ if __name__ == "__main__":
     )
     cli.add_argument("--buffered", action="store_true", help="check alternating packed display pages")
     args = cli.parse_args()
+    if args.clocked and (not args.runtime or args.hot_blocks):
+        cli.error("--clocked requires --runtime without hot blocks")
     if args.rom_aot and not args.runtime:
         cli.error("--rom-aot requires --runtime")
     if args.hot_blocks and not args.runtime:
@@ -134,7 +137,7 @@ if __name__ == "__main__":
     result = {
         "runtime" if args.runtime else "default": run(
             args.acd, rom, target, runtime=args.runtime,
-            rom_aot=args.rom_aot, hot_blocks=args.hot_blocks, buffered=args.buffered,
+            rom_aot=args.rom_aot, hot_blocks=args.hot_blocks, buffered=args.buffered, clocked=args.clocked,
             buttons=inputs(args) if args.hot_blocks else b"",
         )
     }

@@ -234,6 +234,7 @@ func run() error {
 	fast := flag.Bool("fast-cip", false, "dedicated single-writer stream with multi-service polls and bulk readers")
 	buffered := flag.Bool("buffered", false, "exclusive stream with alternating packed display pages and two map readers")
 	table := flag.Bool("data-table", false, "exclusive stream with registered CIP video table and fast polling")
+	clocked := flag.Bool("clocked", false, "read scanline data from a clocked project")
 	video := flag.Bool("stream", false, "drive a local display from stdin, using GbCommand")
 	execute := flag.Bool("execute", false, "write GbCommand for a matching trace on stdin")
 	limit := flag.Duration("timeout", 15*time.Second, "response deadline per command")
@@ -243,6 +244,9 @@ func run() error {
 	}
 	if *table && !*video {
 		return errors.New("-data-table requires -stream")
+	}
+	if *clocked && (!*video || *banked) {
+		return errors.New("-clocked requires an unbanked stream")
 	}
 	if *fast && !*video {
 		return errors.New("-fast-cip requires -stream")
@@ -300,7 +304,7 @@ func run() error {
 				}
 			}
 		}
-		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit, *banked, mode), check())
+		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit, *banked, *clocked, mode), check())
 	}
 	if !*execute {
 		for _, name := range []string{"GbReady", "GbDone", "GbCommand", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFault", "GbFaultPC"} {

@@ -6,7 +6,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 
-from .display import pixels
 from .model import Machine
 from .target import DEFAULT, Schedule
 
@@ -22,6 +21,7 @@ class Cartridge:
     reset_keys: int = 0
     # Pinned offline PyBoy agreement counts. Never live telemetry.
     matches: tuple[int, int, int, int] | None = None
+    reset_frames: int = 1
 
 
 def library_page(games, current):
@@ -55,12 +55,13 @@ def library_page(games, current):
 
 
 def server(
-    rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False, rom_aot=False, games=None
+    rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False, rom_aot=False, games=None, clocked=False
 ):
     if games is not None and (not games or bridge or rom is not None):
         raise ValueError("a game library requires an offline session without a separate ROM")
     routes = {f"/game/{slug}": slug for slug in games} if games else {}
     machines = {}
+    startup = {}
     session_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -151,25 +152,28 @@ def server(
             if games:
                 if self.path == "/reset":
                     cart = games[slug]
-                    machines[slug] = Machine(cart.rom, cart.schedule, runtime=True, rom_aot=True)
-                    key = cart.reset_keys
+                    machines[slug] = Machine(cart.rom, cart.schedule, runtime=True, rom_aot=True, clocked=clocked)
+                    startup[slug] = cart.reset_frames
                 if slug not in machines:
                     return self.send_error(409, "Reset to start the cartridge")
                 machine = machines[slug]
+                if startup[slug] > 0:
+                    key = games[slug].reset_keys
+                    startup[slug] -= 1
             else:
                 if self.path == "/reset":
-                    self.server.machine = Machine(rom, schedule, runtime=runtime, rom_aot=rom_aot)
+                    self.server.machine = Machine(rom, schedule, runtime=runtime, rom_aot=rom_aot, clocked=clocked)
                 machine = self.server.machine
             try:
                 machine.frame(key)
-                body = pixels(machine.mem)
+                body = machine.pixels()
             except (ValueError, RuntimeError) as err:
                 return self.send_error(422, str(err))
             self.respond(
                 "application/octet-stream", body, Blocks=machine.blocks, Scans=machine.scans
             )
 
-    machine = None if bridge or games else Machine(rom, schedule, runtime=runtime, rom_aot=rom_aot)
+    machine = None if bridge or games else Machine(rom, schedule, runtime=runtime, rom_aot=rom_aot, clocked=clocked)
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.host = f"127.0.0.1:{srv.server_port}"
     srv.machine = machine
@@ -177,9 +181,9 @@ def server(
 
 
 def serve(
-    rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False, rom_aot=False, games=None
+    rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False, rom_aot=False, games=None, clocked=False
 ):
-    with server(rom, port, schedule, bridge, runtime=runtime, rom_aot=rom_aot, games=games) as srv:
+    with server(rom, port, schedule, bridge, runtime=runtime, rom_aot=rom_aot, games=games, clocked=clocked) as srv:
         source = "Live CIP" if bridge else "Offline model"
         print(f"{source}: http://{srv.host}/   Ctrl+C to stop", flush=True)
         try:

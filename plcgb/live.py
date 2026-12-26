@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from time import monotonic
 
-from .display import pixels
+from .display import pixels, scanlines
 
 # Concatenation order in live/video.go. Neither ROM nor WRAM goes to the browser.
 DISPLAY = (
@@ -36,7 +36,7 @@ def unpack(video):
 
 class Bridge:
     def __init__(
-        self, controller, slot, rom, executable, *, fast_cip=False, data_table=False, buffered=False
+        self, controller, slot, rom, executable, *, fast_cip=False, data_table=False, buffered=False, clocked=False
     ):
         if len(rom) not in (32768, 65536) or not controller or not 0 <= slot <= 255:
             raise ValueError("live mode needs a controller, a valid slot and a 32 or 64 KiB ROM")
@@ -45,6 +45,7 @@ class Bridge:
                 "build the CIP client first with (cd live && go build -o ../build/live .)"
             )
         print("Checking the controller and cartridge over CIP…", flush=True)
+        self.clocked = clocked
         self.buffered = buffered
         self._video = None
         self.proc = subprocess.Popen(
@@ -52,6 +53,7 @@ class Bridge:
             + (["-mbc1"] if len(rom) == 65536 else [])
             + (["-fast-cip"] if fast_cip else [])
             + (["-data-table"] if data_table else [])
+            + (["-clocked"] if clocked else [])
             + (["-buffered"] if buffered else []),
             # Let the parent turn Ctrl+C into EOF so the Go client can
             # release its registered table before disconnecting.
@@ -93,9 +95,13 @@ class Bridge:
         video = packet["Video"]
         if not video or not isinstance(video, str):
             raise ValueError("missing display image")
-        if video != self._video:
-            self.image = pixels(unpack(video))
-            self._video = video
+        raster = packet.get("Raster") if self.clocked else None
+        if self.clocked and not isinstance(raster, list):
+            raise ValueError("missing scanline record")
+        if (video, raster) != self._video:
+            memory = unpack(video)
+            self.image = scanlines(memory, raster) if self.clocked else pixels(memory)
+            self._video = video, raster
         self.headers = {
             k: packet[k]
             for k in ("Command", "Blocks", "Scans", "FrameUs", "Changes", "Requests", "Full")

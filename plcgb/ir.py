@@ -63,11 +63,12 @@ class Store:
         if isinstance(self.target, str):
             state[self.target] = n
         else:
-            state["GbMem"][value(self.target.left, state)] = n
+            name = self.target.right if self.target.op == "table" else "GbMem"
+            state[name][value(self.target.left, state)] = n
 
     def st(self, pad, after_write=None, *, bulk_dma=False):
         yield f"{pad}{self.target} := {self.source};"
-        if after_write and isinstance(self.target, Expr):
+        if after_write and isinstance(self.target, Expr) and self.target.op == "[]":
             yield from after_write(pad, self.target.left)
 
 

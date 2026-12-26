@@ -2,7 +2,26 @@
 
 The [seven game replays](homebrew.md#measured-agreement) measure gameplay and image agreement against PyBoy. The tables below describe individual emulator features. Use both when evaluating a change. A game can reach a victory screen while exercising only a few hardware features.
 
-## Capabilities
+## Clocked execution
+
+Add `--clocked` to `--runtime` for the four-dot machine-cycle scheduler. In the offline model, both byte decoding and prelinked ROM-AOT passed **66 of 66** selected Mooneye ROMs. Both matched all **23,040** DMG Acid2 shades on request nine. The default runtime still prioritizes PLC throughput. Its results are recorded separately below.
+
+| Feature | What the clocked model exercises | Remaining boundary |
+|---|---|---|
+| CPU and interrupts | Delayed EI, DI cancellation, HALT wake and repeated fetch, priority, five-cycle interrupt entry, bytewise stack access and wrapped IE writes | STOP is unsupported. The instruction model still batches some operand reads. |
+| Divider and timer | All four TAC rates, DIV and TAC falling edges, delayed TIMA reload, interrupt assertion, TMA and TIMA writes during reload | Events have machine-cycle resolution. |
+| LCD timing | LY, LYC, combined STAT edges, VBlank, display restart, scroll and sprite fetch delays, access windows | No dot-by-dot pixel FIFO or full window timing model. |
+| Display | Per-row LCDC, scroll, palettes, WX and internal window row. A hidden window pauses its row counter. | VRAM and OAM come from frame publication. Mid-line writes and earlier versions of tile and object memory are lost. |
+| DMA and memory | OAM DMA startup, restart, source mapping and contention, HRAM and echo RAM execution | No general bus-conflict model. Only fixed 32 KiB ROM layouts, including the two-bank MBC5 DMA probe with one 8 KiB RAM bank. No battery persistence. |
+| Serial | Internal clock and completion interrupt with an unconnected input | No external link, audio or CGB support. |
+
+Each dispatch slot advances four dots even in HALT. A request ends at VBlank or after a frame interval with the LCD disabled. A partially executed instruction continues on the next request. A steady LCD frame takes 17,556 slots, or 138 scans at 16 blocks of eight slots per scan. This is a work count. L61 wall time is unmeasured. Hot blocks bypass cycle scheduling and cannot be combined with this mode.
+
+The model accelerates the fixed instruction and device logic from the same intermediate representation used for Structured Text. ROM bytes are data. The clocked live viewer reads the read-only `GbRaster` tag in four 108-DINT chunks, then checks that the command is still complete. Use `--clocked` on both the build and live commands. The extra reads and command checks count toward CIP requests. Existing projects and viewers use the original packet layout by default.
+
+Timing references include Pan Docs on [interrupts](https://gbdev.io/pandocs/Interrupts.html), [timer edges and reloads](https://gbdev.io/pandocs/Timer_Obscure_Behaviour.html), [rendering](https://gbdev.io/pandocs/Rendering.html) and [OAM DMA](https://gbdev.io/pandocs/OAM_DMA_Transfer.html).
+
+## Default runtime capabilities
 
 | Feature | Runtime and whole-ROM translation | Evidence or boundary |
 |---|---|---|
@@ -22,21 +41,23 @@ The [seven game replays](homebrew.md#measured-agreement) measure gameplay and im
 
 The [Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite) uses an instruction breakpoint and a register signature to report a result. The runner reads the original bytes. It never patches the game or injects a passing result. This run uses the 66 acceptance ROMs for the DMG A/B/C family in the pinned release. Other models, manual tests, mapper-specific emulator tests and utilities are excluded.
 
-| Group | Pass | Reported failure | Blocked | Timeout |
-|---|---:|---:|---:|---:|
-| Bits and OAM memory | 2 | 1 | 0 | 0 |
-| Boot | 1 | 2 | 0 | 0 |
-| Decimal adjust | 1 | 0 | 0 | 0 |
-| Control flow, divider and interrupts | 2 | 8 | 17 | 0 |
-| OAM DMA | 0 | 0 | 6 | 0 |
-| Display timing | 0 | 3 | 4 | 5 |
-| Serial | 0 | 1 | 0 | 0 |
-| Timer | 0 | 0 | 13 | 0 |
-| **Total** | **6** | **15** | **40** | **5** |
+| Group | Clocked pass | Default pass | Default failure | Default blocked | Default timeout |
+|---|---:|---:|---:|---:|---:|
+| Bits and OAM memory | 3/3 | 2 | 1 | 0 | 0 |
+| Boot | 3/3 | 1 | 2 | 0 | 0 |
+| Decimal adjust | 1/1 | 1 | 0 | 0 | 0 |
+| Control flow, divider and interrupts | 27/27 | 2 | 8 | 17 | 0 |
+| OAM DMA | 6/6 | 0 | 0 | 6 | 0 |
+| Display timing | 12/12 | 0 | 3 | 4 | 5 |
+| Serial | 1/1 | 0 | 1 | 0 | 0 |
+| Timer | 13/13 | 0 | 0 | 13 | 0 |
+| **Total** | **66/66** | **6** | **15** | **40** | **5** |
 
-The passes are `bits/mem_oam`, `bits/reg_f`, `boot_regs-dmgABC`, `div_timing`, `halt_ime0_ei` and `instr/daa`. A reported failure is the test's own failure signature. Blocked includes 17 unsupported interrupt states, 15 HRAM/DMA faults, five stack bounds faults, two invalid execution targets and one unsupported cartridge. The diagnostic budget is 262,144 iterations or 64 waits. Runtime and ROM-AOT agreed on every result and iteration count. See the [individual outcomes](../tools/mooneye.json).
+The [clocked results](../tools/mooneye-clocked.json) use an 8,388,608 machine-cycle or 512-request limit per ROM. The longest test, sprite timing, completed in 4,181,760 cycles. Both decoders agreed on the result and iteration count for every test. This covers the selected DMG acceptance set only.
 
-[DMG Acid2](https://github.com/mattcurrie/dmg-acid2) is a separate visual check. PyBoy 2.9.1 reached the [official 160×144 image](https://github.com/mattcurrie/dmg-acid2/blob/master/img/reference-dmg.png) on tick 12 with the project entry shim. Both PLC models stopped with fault 6 at `$021D` on the second request, with only LCD interrupts enabled. Supporting the test will require LY/LYC interrupts and scanline rendering. The comparison uses a digest of the decoded shade indices in row order, with zero for white.
+The default runtime passes are `bits/mem_oam`, `bits/reg_f`, `boot_regs-dmgABC`, `div_timing`, `halt_ime0_ei` and `instr/daa`. A reported failure is the test's own failure signature. Blocked includes 17 unsupported interrupt states, 15 HRAM/DMA faults, five stack bounds faults, two invalid execution targets and one unsupported cartridge. The diagnostic budget is 262,144 iterations or 64 waits. Runtime and ROM-AOT agreed on every result and iteration count. See the [individual outcomes](../tools/mooneye.json).
+
+[DMG Acid2](https://github.com/mattcurrie/dmg-acid2) is a separate visual check. PyBoy 2.9.1 reached the [official 160×144 image](https://github.com/mattcurrie/dmg-acid2/blob/master/img/reference-dmg.png) on tick 12 with the project entry shim. Both default decoders stopped with fault 6 at `$021D` on the second request, with only LCD interrupts enabled. The clocked decoders ran the same unmodified ROM through its LCD interrupts and matched the reference. The comparison uses a digest of the decoded shade indices in row order, with zero for white.
 
 ## Reproduce
 
@@ -44,6 +65,8 @@ Place the original [Mooneye ZIP](https://gekkio.fi/files/mooneye-test-suite/mts-
 
 ```sh
 python3 -m tools.mooneye /path/to/mts-20240926-1737-443f6e1.zip --acid2 /path/to/dmg-acid2.gb
+python3 -m tools.mooneye /path/to/mts-20240926-1737-443f6e1.zip --clocked --strict --acid2 /path/to/dmg-acid2.gb
+python3 -m tools.roundtrip --acd acd --runtime --rom-aot --clocked --buffered --rom /path/to/dmg-acid2.gb
 python3 -m tools.compare_alu
 python3 -m tools.compare_cb
 python3 -m tools.compare_daa

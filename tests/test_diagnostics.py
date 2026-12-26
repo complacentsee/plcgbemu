@@ -18,8 +18,9 @@ class DiagnosticTests(unittest.TestCase):
                 loads = bytes(x for pair in zip((6, 14, 22, 30, 38, 46), value) for x in pair)
                 for marker in (b"", b"\x40"):
                     rom = cartridge(b"\x40" + loads + marker + b"\xd3")
-                    result, _ = mooneye.run(rom, rom_aot=aot_mode)
-                    self.assertEqual(result, expected if marker else "fault 1")
+                    for clocked in (False, True):
+                        result, _ = mooneye.run(rom, rom_aot=aot_mode, clocked=clocked)
+                        self.assertEqual(result, expected if marker else "fault 1")
         with patch.object(mooneye, "LIMIT", 32):
             self.assertEqual(mooneye.run(cartridge(b"\x18\xfe")), ("timeout", 32))
         self.assertEqual(mooneye.run(bytes(65536)), ("unsupported", 0))

@@ -60,6 +60,24 @@ python3 -m tools.homebrew /path/to/cartridges --acd acd
 
 The optional last command also mints and exports each buffered L61 v20 ROM-AOT project, checks tags, routines and cartridge tables, and checks for dangling references. It uses 64 profiled sections except for GB Bugs. The latter busy-polls Start before its first HALT, so its test holds Start on reset, skips neutral-input profiling and raises the scan limit to 1,280. Startup used 1,066 scans. The game picker supplies these settings automatically. The single-ROM viewer uses a neutral reset.
 
+## Clocked replay
+
+Use `python3 -m tools.homebrew /path/to/cartridges --clocked` to compare the runtime and ROM-AOT decoders at each clocked request. Add `--acd acd` to round-trip each buffered project or use `--clocked --play` for the picker. The picker holds Start for the first 28 GB Bugs requests so it reaches the title after LCD-off initialization.
+
+After three warmup requests, all seven games completed 600 updates each. Both decoders agreed on memory, scan and block counts, the checked CPU and device state, and all 432 scanline words. The last two columns count distinct observations across the 600 updates. They measure progress within the model. The independent PyBoy comparisons below apply to the default runtime.
+
+| Cartridge | ACD round trip | Distinct screens | Distinct gameplay states |
+|---|---|---:|---:|
+| Pong | Pass | 541 | 537 |
+| GB Bugs | Pass | 90 | 14 |
+| DMG-Snake | Pass | 21 | 29 |
+| Helicopter | Pass | 568 | 88 |
+| Tic-Tac-Toe | Pass | 45 | 12 |
+| Snake | Pass | 267 | 598 |
+| Pocket Patrick | Pass | 53 | 39 |
+
+The clocked projects compiled and exported with zero dangling references. Execution on a physical PLC remains untested.
+
 ## Measured agreement
 
 Each row shows matches out of 600 consecutive samples. The two PLC execution models agreed on memory, guest registers, interrupt state, clock state, block counts and scans throughout all seven runs. The table compares the model with independent PyBoy execution.

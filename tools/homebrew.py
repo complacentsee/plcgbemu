@@ -18,6 +18,7 @@ from plcgb.target import Schedule, load
 ROOT = Path(__file__).resolve().parents[1]
 FRAMES = 600
 WARMUP = 3
+BUGS_START_FRAMES = 28
 REGIONS = (
     (0x8000, 0xA000),
     (0xC000, 0xE000),
@@ -113,6 +114,32 @@ def advance(model, compiled, key, index):
     for tag in STATE:
         if model.state[tag] != compiled.state[tag]:
             raise AssertionError(f"update {index} ROM-AOT mismatch in {tag}")
+
+
+def replay_clocked(game, rom, schedule):
+    """VBlank can split an instruction. Compare both decoders at that boundary."""
+    from plcgb.cycle import TAGS
+
+    model = Machine(rom, schedule, runtime=True, clocked=True)
+    linked = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=True)
+    displays = set()
+    gameplay = set()
+    a, b = GAMEPLAY[game]
+    keys = sequence(game)
+    if game == "GB-BUGS":
+        # LCD-off startup now consumes requests before the title polls Start.
+        keys = bytes([128]) * BUGS_START_FRAMES + keys[BUGS_START_FRAMES:]
+    for i, key in enumerate(keys):
+        advance(model, linked, key, i)
+        for tag in (*TAGS, "GbRaster"):
+            if model.state[tag] != linked.state[tag]:
+                raise AssertionError(f"boundary {i} ROM-AOT mismatch in {tag}")
+        if i >= WARMUP:
+            displays.add(sha256(model.pixels()).digest())
+            gameplay.add(bytes(model.mem[a:b]))
+    if len(displays) < 2 or len(gameplay) < 2:
+        raise AssertionError("no visible or gameplay progress")
+    return {"boundaries": FRAMES, "screens": len(displays), "states": len(gameplay)}
 
 
 def replay(game, rom, schedule, folder):
@@ -224,7 +251,7 @@ def schedule_for(game):
     return Schedule(16, 1280) if game == "GB-BUGS" else Schedule()
 
 
-def library(directory, cases):
+def library(directory, cases, *, clocked=False):
     from plcgb.viewer import Cartridge
 
     return {
@@ -234,7 +261,8 @@ def library(directory, cases):
             read_cart(directory, cases[game]),
             schedule_for(game),
             reset_keys=128 if game == "GB-BUGS" else 0,
-            matches=tuple(
+            reset_frames=BUGS_START_FRAMES if clocked and game == "GB-BUGS" else 1,
+            matches=None if clocked else tuple(
                 cases[game]["minimum"][k] for k in ("gameplay", "pixels", "memory", "registers")
             ),
         )
@@ -248,6 +276,7 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--game", action="append", help="upstream repository name, repeatable")
     parser.add_argument("--acd", help="also mint, export and check buffered L61 projects")
+    parser.add_argument("--clocked", action="store_true", help="compare clocked runtime and ROM-AOT at VBlank without PyBoy")
     parser.add_argument("--play", action="store_true", help="open a loopback ROM-AOT game library")
     parser.add_argument("--port", type=int, default=8861)
     args = parser.parse_args()
@@ -262,8 +291,8 @@ def main():
         if args.acd or not 0 <= args.port <= 65535:
             parser.error("play requires a valid port and no --acd")
         try:
-            carts = library(args.directory, {k: cases[k] for k in games})
-            return serve(None, args.port, games=carts)
+            carts = library(args.directory, {k: cases[k] for k in games}, clocked=args.clocked)
+            return serve(None, args.port, games=carts, clocked=args.clocked)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     failures = []
@@ -274,10 +303,13 @@ def main():
             target = load(ROOT / "profiles/l61-v20-live.json")
             if game == "GB-BUGS":
                 target = replace(target, schedule=schedule_for(game))
-            with TemporaryDirectory() as temp:
-                result = replay(game, rom, target.schedule, Path(temp))
+            if args.clocked:
+                result = replay_clocked(game, rom, target.schedule)
+            else:
+                with TemporaryDirectory() as temp:
+                    result = replay(game, rom, target.schedule, Path(temp))
+                check_baseline(case, result)
             print(game, json.dumps(result, sort_keys=True), flush=True)
-            check_baseline(case, result)
             if args.acd:
                 from .roundtrip import run
 
@@ -289,7 +321,8 @@ def main():
                         runtime=True,
                         rom_aot=True,
                         buffered=True,
-                        hot_blocks=0 if game == "GB-BUGS" else 64,
+                        hot_blocks=0 if args.clocked or game == "GB-BUGS" else 64,
+                        clocked=args.clocked,
                         buttons=sequence(game)[:16],
                     ),
                     flush=True,

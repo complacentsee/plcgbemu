@@ -18,6 +18,7 @@ const end = 8 + changes
 type packet [end + 1]int32
 
 type session struct {
+	clocked  bool
 	c        controller
 	limit    time.Duration
 	last     int32
@@ -36,6 +37,7 @@ func (s *session) Write(name string, v any) error {
 }
 
 type picture struct {
+	Raster                                       []int32 `json:",omitempty"`
 	Command, PC, Blocks, Scans, FrameUs, Changes int32
 	Requests                                     int
 	Full                                         bool
@@ -193,9 +195,21 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 				}
 				window = []byte{byte(pos[0]), byte(pos[1])}
 			}
+			var raster []int32
+			if s.clocked {
+				raster = make([]int32, 432)
+				for start := 0; start < len(raster); start += 108 {
+					if err := readArray(s, "GbRaster", start, raster[start:start+108]); err != nil {
+						return out, err
+					}
+				}
+				if err := checkIdle(s, cmd); err != nil {
+					return out, err
+				}
+			}
 			s.last = cmd
 			s.fast.observe(full, p[6], received, polls)
-			out = picture{Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
+			out = picture{Raster: raster, Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
 			out.Video = make([]byte, 0, displayBytes+len(window))
 			for _, area := range areas {
 				out.Video = append(out.Video, s.mem[area[0]:area[1]]...)
@@ -338,14 +352,14 @@ func (s *session) exclusive() error {
 }
 
 // Read one ROM, then a button mask per line. Never advance while idle.
-func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool, fast *fastCIP) (err error) {
+func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked, clocked bool, fast *fastCIP) (err error) {
 	if fast != nil && fast.table != nil {
 		defer func() { err = errors.Join(err, fast.table.close()) }()
 		if fast.pages != nil {
 			defer func() { err = errors.Join(err, fast.pages.close()) }()
 		}
 	}
-	s := &session{c: c, limit: limit, fast: fast}
+	s := &session{c: c, limit: limit, fast: fast, clocked: clocked}
 	src := bufio.NewReader(in)
 	size := 32768
 	if banked {

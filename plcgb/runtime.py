@@ -57,9 +57,12 @@ SIZES = d.SIZE | {0x08: 3, 0x33: 1, 0x3B: 1, 0xE8: 2, 0xF8: 2, 0xF9: 1, 0xE2: 1,
 FAULT = "GbFault"
 
 
-def validate(rom):
+def validate(rom, *, clocked=False):
     # Two ROM banks and one 8 KiB RAM bank need no bank switching.
     layouts = (b"\x00\x00\x00", b"\x02\x00\x02", b"\x03\x00\x02")
+    if clocked:
+        # Two-bank MBC5, fixed initial mapping and one RAM bank.
+        layouts += (b"\x1a\x00\x02", b"\x1b\x00\x02")
     if len(rom) != 32768 or rom[0x147:0x14A] not in layouts or rom[0x143] == 0xC0:
         raise d.Unsupported("runtime requires a 32 KiB DMG ROM-only or MBC1 with 8 KiB RAM")
 
@@ -241,7 +244,7 @@ def plain_ram(address):
     )
 
 
-def access(address, source=None, dest=A, *, offset=0):
+def access(address, source=None, dest=A, *, offset=0, port=read_port):
     # Defer writes until after the opcode so DMA and display logging have
     # one common site. Capture the address before post-incrementing HL.
     if source is not None:
@@ -262,7 +265,7 @@ def access(address, source=None, dest=A, *, offset=0):
             E(">", ADDR, 0xDFFF),
             [
                 Branch(E("<", ADDR, 0xFE00), [S(DATA, mem(E("-", ADDR, 0x2000)))], []),
-                Branch(within(ADDR, 0xFF00, 0xFF80), read_port(offset), []),
+                *([Branch(within(ADDR, 0xFF00, 0xFF80), port(offset), [])] if port is read_port else []),
                 Branch(within(ADDR, 0xFEA0, 0xFF00), [S(DATA, 255)], []),
             ],
             [
@@ -271,6 +274,7 @@ def access(address, source=None, dest=A, *, offset=0):
                 )
             ],
         ),
+        *([] if port is read_port else port(offset)),
         S(dest, DATA),
     ]
 
@@ -362,7 +366,7 @@ def parked():
     ]
 
 
-def control(op):
+def control(op, *, polling=True):
     # PC already points past this instruction, including the return address.
     if op == d.HALT:
         return parked()
@@ -379,7 +383,7 @@ def control(op):
             Branch(E(">", LO, 127), [S(PC, E("-", PC, 256))], []),
             S(PC, mask(PC, 65535)),
         ]
-        if op == 0x28:
+        if polling and op == 0x28:
             # Exact LDH A,[high RAM] / AND A / JR Z back to the load.
             # The next command interrupts before the retry, preserving flags.
             match = E(
@@ -407,7 +411,7 @@ def control(op):
     return [Branch(cond[(op >> 3) & 3], [tick(extra), *taken], [])]
 
 
-def prefix():
+def prefix(*, port=read_port, charge=True):
     # Factor the eight register choices out of the 32 CB operations.
     def operand(address, source=None, dest=A):
         return [S(dest, CB)] if source is None else [S(CB, source)]
@@ -417,8 +421,9 @@ def prefix():
         if reg:
             read[n] = [S(CB, reg)]
         else:
-            read[n] = access(pair("HL"), dest=CB, offset=12)
-            read[n].append(Branch(E("=", mask(LO, 192), 64), [tick(4)], [tick(8)]))
+            read[n] = access(pair("HL"), dest=CB, offset=12, port=port)
+            if charge:
+                read[n].append(Branch(E("=", mask(LO, 192), 64), [tick(4)], [tick(8)]))
         write[n] = [S(reg, CB)] if reg else access(pair("HL"), CB)
     operations = {i: extended(i + 6, operand) for i in range(0, 256, 8)}
     return [
@@ -429,7 +434,7 @@ def prefix():
     ]
 
 
-def opcode(op, size, prior=0):
+def opcode(op, size, prior=0, *, port=read_port):
     offset = prior + (8 if op in (0x34, 0x35) else clocks(op))
     if op in d.ENDS or op == 0xE9:
         return control(op)
@@ -469,8 +474,8 @@ def opcode(op, size, prior=0):
             )
         ]
     if op in (0xE2, 0xF2, 0xE0, 0xF0):
-        port = "GbC" if op in (0xE2, 0xF2) else LO
-        address = E("+", 0xFF00, port)
+        index = "GbC" if op in (0xE2, 0xF2) else LO
+        address = E("+", 0xFF00, index)
         if op in (0xE0, 0xE2):
             return access(address, A)
         # LDH addresses can only reach I/O, high RAM or IE. Only the
@@ -478,13 +483,13 @@ def opcode(op, size, prior=0):
         return [
             S(ADDR, address),
             S(DATA, mem(ADDR)),
-            Branch(E("<", port, 128), read_port(offset), []),
+            Branch(E("<", index, 128), port(offset), []),
             S(A, DATA),
         ]
     arg = WORD if size == 3 else LO
     return lower(
         d.Instruction(0, op, arg, size),
-        partial(access, offset=offset),
+        partial(access, offset=offset, port=port),
         push_pair=push,
         pop_pair=pop,
     )

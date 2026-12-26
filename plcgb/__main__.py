@@ -22,6 +22,7 @@ def main():
         help="32 KiB ROM-only or 64 KiB MBC1 image (default: built-in Pulse)",
     )
     parser.add_argument("--out", type=Path, default=Path("build"))
+    parser.add_argument("--clocked", action="store_true", help="advance devices every four LCD dots")
     add_inputs(parser, default="..RRRRLL")
     parser.add_argument("--port", type=int, help="loopback port (8861 offline, 8862 live)")
     parser.add_argument("--profile", type=Path, help="controller and scan limits JSON")
@@ -68,6 +69,8 @@ def main():
     args = parser.parse_args()
     if args.buffered and args.command not in ("build", "live"):
         parser.error("--buffered requires build or live")
+    if args.clocked and (args.hot_blocks or (not args.runtime and args.command != "live")):
+        parser.error("--clocked requires --runtime without hot blocks, or live")
     if args.rom_aot and (not args.runtime or args.command == "live"):
         parser.error("--rom-aot requires --runtime and an offline command")
     if args.data_table and args.command != "live":
@@ -95,13 +98,13 @@ def main():
             with closing(
                 Bridge(
                     args.controller, args.slot, rom, args.bridge,
-                    fast_cip=args.fast_cip, data_table=args.data_table, buffered=args.buffered,
+                    fast_cip=args.fast_cip, clocked=args.clocked, data_table=args.data_table, buffered=args.buffered,
                 )
             ) as bridge:
                 return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)
         machine = Machine(
-            rom, target.schedule, runtime=args.runtime,
+            rom, target.schedule, runtime=args.runtime, clocked=args.clocked,
             rom_aot=args.rom_aot and args.command in ("trace", "inspect"),
         )
         if args.rom_aot:
@@ -123,7 +126,7 @@ def main():
             if not 0 <= args.port <= 65535:
                 parser.error("port must be between 0 and 65535")
             return serve(
-                rom, args.port, target.schedule, runtime=args.runtime, rom_aot=args.rom_aot
+                rom, args.port, target.schedule, runtime=args.runtime, rom_aot=args.rom_aot, clocked=args.clocked
             )
         args.out.mkdir(parents=True, exist_ok=True)
         if args.command == "build":
@@ -133,7 +136,7 @@ def main():
                     rom,
                     target,
                     eager_flags=args.eager_flags,
-                    runtime=args.runtime,
+                    runtime=args.runtime, clocked=args.clocked,
                     hot_blocks=args.hot_blocks,
                     rom_aot=args.rom_aot,
                     buffered=args.buffered,
@@ -157,7 +160,7 @@ def main():
                 f" {machine.scans:5}   {m[0xC000]:02X}   ({m[0xFE01] - 8},{m[0xFE00] - 16})"
             )
         dest = args.out / "frame.pgm"
-        dest.write_bytes(pgm(machine.mem))
+        dest.write_bytes(pgm(machine.mem, machine.state.get("GbRaster")))
         print(f"Wrote {dest}")
     except (ValueError, RuntimeError, OSError) as exc:
         parser.error(str(exc))

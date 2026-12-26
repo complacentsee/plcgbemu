@@ -37,7 +37,7 @@ The [runtime divider](docs/design.md#runtime-divider) advances with guest instru
 
 ### Translate frequently used code at build time
 
-Use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. The build runs the offline model once. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
+Use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. The build runs the offline model once and links up to four sections that frequently run together. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
 
 ```sh
 python3 -m plcgb build --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
@@ -45,7 +45,7 @@ python3 -m tools.roundtrip --acd acd --runtime --hot-blocks 64 --rom build/orbit
 python3 -m tools.runtime_cost --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64
 ```
 
-The second command optionally checks the generated project with `acd_go`. The third trains on reset and the first four inputs, then estimates what fraction of guest steps would use translated sections over the remaining four inputs. Measure elapsed time separately on the target controller.
+The second command optionally checks the generated project with `acd_go`. The third trains on reset and the first four inputs, then estimates what fraction of guest steps would use translated sections over the remaining four inputs. It also reports how many sections ran through a direct link. Add `translated_dispatches` and `interpreted_steps` to count trips through the main dispatcher. Measure elapsed time separately on the target controller.
 
 Choose a budget from 1 to 384. Frequent single instructions qualify too. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
 

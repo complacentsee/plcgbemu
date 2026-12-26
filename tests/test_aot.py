@@ -1,6 +1,7 @@
 """Check translated blocks against individual SM83 instructions."""
 
 import unittest
+from collections import Counter
 from xml.etree import ElementTree as ET
 
 from plcgb import aot, runtime
@@ -147,7 +148,11 @@ class SpecializationTests(unittest.TestCase):
         # Interrupt entry stays interpreted. Short scans also force partial blocks.
         self.assertEqual(default["interpreted_steps"], 2)
         self.assertGreater(small["interpreted_steps"], default["interpreted_steps"])
-        self.assertEqual(small["coverage_percent"], 80.0)
+        # Training preserves the entry that starts on the next scan.
+        self.assertEqual(small["coverage_percent"], 85.0)
+        self.assertEqual(small["trace_entries"], 9)
+        self.assertEqual(default["chained_sections"], 6)
+        self.assertEqual(small["chained_sections"], 4)
 
     def test_scan_boundary_and_fallback(self):
         rom = flag_demo()
@@ -170,3 +175,118 @@ class SpecializationTests(unittest.TestCase):
             [tag.get("Name") for tag in root.findall('.//Tag[@ExternalAccess="Read/Write"]')],
             ["GbCommand"],
         )
+
+    def test_pair_run_wrap_and_divider(self):
+        for op, pair, initial, result in [
+            ("03", "BC", 65534, 1),
+            ("1b", "DE", 2, 65535),
+            ("23", "HL", 254, 257),
+        ]:
+            registers = {"Gb" + pair[0]: initial >> 8, "Gb" + pair[1]: initial & 255}
+            m = self.equivalent(
+                (op + " ") * 3 + "f0 04 76", 5, GbTicks=220, **registers
+            )
+            self.assertEqual(
+                [m.state["Gb" + r] for r in pair], [result >> 8, result & 255]
+            )
+            self.assertEqual(m.state["GbA"], 1)
+        block = aot.translate(cartridge(bytes.fromhex("13 13 13 13")), 0x150, 3)
+        self.assertEqual(block.size, 3)
+        lines = [line for action in block.actions for line in action.st("")]
+        self.assertEqual(sum("GbTmp :=" in line for line in lines), 1)
+        self.assertIn("GbPC := 339;", lines)
+
+    def test_trace_guards_and_span(self):
+        # JR NZ skips a HALT to INC B. A stack failure leaves PC pointing
+        # at the next instruction, so checking the PC alone is insufficient.
+        for program, target, cases in [
+            ("20 01 76 04 76", 0x153, [({"GbNZ": 1}, 3), ({"GbNZ": 0}, 1)]),
+            ("e5 04 76", 0x151, [({"GbSP": 0xD000}, 3), ({"GbSP": 0xC000}, 1)]),
+        ]:
+            rom = cartridge(bytes.fromhex(program))
+            blocks = {pc: aot.translate(rom, pc, 12) for pc in (0x150, target)}
+            aot.link(blocks, {0x150: 9, target: 9}, Counter({(0x150, target): 9}), 8)
+            heads = dict(aot.traces(blocks, 8))
+            self.assertEqual(list(heads), [0x150])
+            for regs, expected in cases:
+                for batch in (5, 6):
+                    m = Machine(rom, runtime=True)
+                    m.state.update(GbPC=0x150, GbBatch=batch, GbSpan=1, **regs)
+                    for action in heads[0x150].actions:
+                        action.run(m.state)
+                    span = expected if batch == 5 else 1
+                    self.assertEqual(m.state["GbSpan"], span)
+                    self.assertEqual(m.state["GbB"], int(span == 3))
+                    self.assertEqual(
+                        m.state["GbFaultPC"], target + 1 if span == 3 else 0x150
+                    )
+                    self.assertEqual(
+                        m.state["GbFault"], 4 if regs.get("GbSP") == 0xC000 else 0
+                    )
+
+    def test_link_limits(self):
+        for op, incoming, capacity in [
+            ("12", 10, 8),
+            ("76", 10, 8),
+            ("00", 12, 8),
+            ("00", 10, 1),
+        ]:
+            rom = cartridge(bytes.fromhex(op + " 76"))
+            blocks = {pc: aot.translate(rom, pc, 1) for pc in (0x150, 0x151)}
+            aot.link(
+                blocks,
+                {0x150: 10, 0x151: incoming},
+                Counter({(0x150, 0x151): 10}),
+                capacity,
+            )
+            self.assertIsNone(blocks[0x150].successor)
+
+    def test_profile_breaks_cycles(self):
+        # A conditional jump followed by a second jump on each loop.
+        rom = cartridge(bytes.fromhex("06 08 05 20 01 76 18 fa"))
+        blocks = aot.profile(rom, DEFAULT.schedule, b"", 16)
+        self.assertTrue(any(b.successor is not None for b in blocks.values()))
+        heads = dict(aot.traces(blocks, 128))
+        visited = set()
+        for pc in heads:
+            while pc is not None:
+                self.assertNotIn(pc, visited)
+                visited.add(pc)
+                pc = blocks[pc].successor
+        self.assertEqual(visited, set(blocks))
+
+    def test_chained_execution_matches_interpreter_across_scans(self):
+        rom = flag_demo()
+        for schedule in (DEFAULT.schedule, Schedule(1, 128)):
+            blocks = aot.profile(rom, schedule, bytes(3), 16)
+            capacity = schedule.blocks_per_scan * runtime.BATCH
+            heads = dict(aot.traces(blocks, capacity))
+            direct = Machine(rom, schedule, runtime=True)
+            reference = Machine(rom, schedule, runtime=True)
+            state = direct.state
+            for key in (0, 1, 8, 2, 0):
+                reference.frame(key)
+                state.update(GbKeys=key, GbYield=0)
+                count = 0
+                while not state["GbYield"]:
+                    used = count % capacity
+                    block = heads.get(state["GbPC"])
+                    if block and not state["GbHalted"] and used + block.size <= capacity:
+                        state.update(GbSpan=block.size, GbBatch=used, GbWrite=0)
+                        for action in block.actions:
+                            action.run(state)
+                        if state["GbWrite"]:
+                            for action in runtime.write_bus():
+                                action.run(state)
+                        self.assertLessEqual(used + state["GbSpan"], capacity)
+                        count += state["GbSpan"]
+                    else:
+                        for action in runtime.step():
+                            action.run(state)
+                        count += 1
+                    self.assertEqual(state["GbFault"], 0)
+                    self.assertLessEqual(count, reference.blocks * runtime.BATCH)
+                self.assertEqual((count + capacity - 1) // capacity, reference.scans)
+                self.assertEqual(direct.mem, reference.mem)
+                for name in set(SCALARS + ["GbTicks", "GbPhase"]) - {"GbTmp", "GbAddr"}:
+                    self.assertEqual(state[name], reference.state[name], name)

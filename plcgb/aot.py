@@ -6,8 +6,8 @@ from functools import partial
 
 from . import decode as d
 from . import runtime as rt
-from .compiler import PC, A, extended
-from .ir import Branch, Store, mem
+from .compiler import PAIRS, PC, A, extended, pair, set_pair
+from .ir import Branch, Expr, Store, mem
 from .model import Machine
 from .optimize import forward, prune
 
@@ -16,15 +16,16 @@ from .optimize import forward, prune
 class Block:
     size: int
     actions: list
+    successor: int | None = None
 
 
-def terminal(actions):
-    # A deferred bus write must commit before the next instruction. Stack
-    # faults must stop at the exact offending PC, even in a translated block.
+def writes(actions, tag):
     for action in actions:
-        if isinstance(action, Store) and action.target in (rt.WRITE, rt.FAULT):
+        if isinstance(action, Store) and action.target == tag:
             return True
-        if isinstance(action, Branch) and (terminal(action.yes) or terminal(action.no)):
+        if isinstance(action, Branch) and (
+            writes(action.yes, tag) or writes(action.no, tag)
+        ):
             return True
     return False
 
@@ -50,7 +51,19 @@ def translate(rom, start, limit):
         if not size or pc + size > len(rom):
             break
         arg = int.from_bytes(rom[pc + 1 : pc + size], "little")
-        if op == 0xCB:
+        if op in d.PAIR_STEP:
+            # INC/DEC rr changes neither flags nor memory. Only the final
+            # wrapped pair is visible, but charge every instruction.
+            name = PAIRS[op >> 4]
+            first = pc
+            end = min(len(rom), pc + limit - count)
+            while pc + 1 < end and rom[pc + 1] == op:
+                pc += 1
+                count += 1
+                elapsed += rt.clocks(op)
+            delta = pc - first + 1
+            actions = set_pair(name, Expr("-" if op & 8 else "+", pair(name), delta))
+        elif op == 0xCB:
             actions = extended(arg, partial(rt.access, offset=elapsed + 12))
         elif op == 0xFA and arg < len(rom):
             # Runtime cartridges are immutable, with no bank switching.
@@ -76,7 +89,12 @@ def translate(rom, start, limit):
         count += 1
         # One PC store per section also covers faults at the scan limit.
         operations.append(Store("GbFaultPC", pc))
-        if terminal(actions) or op in d.ENDS or op == 0xE9:
+        if (
+            op in d.ENDS
+            or op == 0xE9
+            or writes(actions, rt.WRITE)
+            or writes(actions, rt.FAULT)
+        ):
             break
         pc += size
     if count:
@@ -84,7 +102,7 @@ def translate(rom, start, limit):
     # Preserve the bus data until the deferred write commits. Other
     # scratch registers can be discarded at the section boundary.
     scratch = {rt.LO, rt.WORD, rt.ADDR, "GbTmp"}
-    if not terminal(operations):
+    if not writes(operations, rt.WRITE):
         scratch.add(rt.DATA)
     return Block(count, prune(forward(operations, {}), scratch, keep_nh=False))
 
@@ -93,31 +111,104 @@ def profile(rom, schedule, buttons, budget):
     if not 1 <= budget <= 384:
         raise ValueError("expected 1–384 hot blocks")
     machine = Machine(rom, schedule, runtime=True)
-    limit = min(d.MAX_BLOCK, schedule.blocks_per_scan * rt.BATCH)
+    capacity = schedule.blocks_per_scan * rt.BATCH
+    limit = min(d.MAX_BLOCK, capacity)
     candidates = {}
     counts = Counter()
-    remaining = 0
+    edges = Counter()
+    previous = None
 
     def visit(state):
-        nonlocal remaining
+        nonlocal position, remaining, previous
+        used = position % capacity
+        position += 1
         if remaining:
             remaining -= 1
             return
         pc = state[PC]
         if state["GbHalted"] or pc >= len(rom):
+            previous = None
             return
         if pc not in candidates:
             candidates[pc] = translate(rom, pc, limit)
         block = candidates[pc]
-        if block.size:
-            counts[pc] += 1
-            remaining = block.size - 1
+        # Match the controller's scan guard. If the candidate doesn't
+        # fit, the next instruction may be a useful entry in its own right.
+        if not block.size or used + block.size > capacity:
+            previous = None
+            return
+        counts[pc] += 1
+        if used and previous is not None:
+            edges[previous, pc] += 1
+        remaining = block.size - 1
+        previous = pc
 
+    position = remaining = 0
     machine.frame(on_step=visit)
     for keys in buttons:
+        position = remaining = 0
         machine.frame(keys, on_step=visit)
-    ranked = sorted(counts, key=lambda pc: counts[pc] * candidates[pc].size, reverse=True)
-    return {pc: candidates[pc] for pc in ranked[:budget]}
+    ranked = sorted(
+        counts, key=lambda pc: counts[pc] * candidates[pc].size, reverse=True
+    )
+    blocks = {pc: candidates[pc] for pc in ranked[:budget]}
+    link(blocks, counts, edges, capacity)
+    return blocks
+
+
+def link(blocks, counts, edges, capacity):
+    """Join hot paths, keeping one copy of each body and limiting nesting."""
+    paths = {pc: [pc] for pc in blocks}
+    for (src, dst), hits in edges.most_common():
+        if src not in paths or dst not in paths:
+            continue
+        left, right = paths[src], paths[dst]
+        if (
+            left is right
+            or left[-1] != src
+            or right[0] != dst
+            or len(left) + len(right) > 4
+            or sum(blocks[pc].size for pc in left + right) > capacity
+        ):
+            continue
+        # Side entries use the interpreter. Only absorb a section when
+        # almost all entries come from this edge and it is usually taken.
+        if hits < 2 or hits * 10 < 9 * counts[dst] or hits * 2 < counts[src]:
+            continue
+        if writes(blocks[src].actions, rt.WRITE) or writes(
+            blocks[src].actions, "GbYield"
+        ):
+            continue
+        blocks[src].successor = dst
+        left.extend(right)
+        for pc in right:
+            paths[pc] = left
+
+
+def traces(blocks, capacity):
+    """Lower guarded links to the same IR as the individual instructions."""
+    linked = {block.successor for block in blocks.values()}
+    for pc, first in blocks.items():
+        if pc in linked:
+            continue
+        actions = list(first.actions)
+        body = actions
+        block = first
+        span = first.size
+        while block.successor is not None:
+            target = block.successor
+            span += blocks[target].size
+            assert span <= capacity
+            guard = Expr(
+                "AND", Expr("=", PC, target), Expr("<", "GbBatch", capacity - span + 1)
+            )
+            if writes(block.actions, rt.FAULT):
+                guard = Expr("AND", guard, Expr("=", rt.FAULT, 0))
+            block = blocks[target]
+            more = [Store("GbSpan", span), *block.actions]
+            body.append(Branch(guard, more, []))
+            body = more
+        yield pc, Block(first.size, forward(actions, {}))
 
 
 def dispatch(blocks, pad, record, capacity):
@@ -146,4 +237,4 @@ def dispatch(blocks, pad, record, capacity):
                 yield f"{indent}        END_IF;"
         yield f"{indent}END_CASE;"
 
-    yield from tree(sorted(blocks.items()), pad)
+    yield from tree(sorted(traces(blocks, capacity)), pad)

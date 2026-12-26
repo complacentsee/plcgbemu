@@ -125,6 +125,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(m.mem[0xC000], 0x82)
         self.assertEqual(m.state["GbNZ"], 2)
 
+    def test_indirect_read_region_boundaries(self):
+        machine = Machine(flag_demo(), runtime=True)
+        state = machine.state
+        # Make stale shadow bytes different from their work RAM aliases.
+        machine.mem[0x8000:] = bytes([23]) * 0x8000
+        machine.mem[0xC000:0xE000] = bytes([81]) * 0x2000
+        for address, expected in [
+            (0x9FFF, 23), (0xA000, 255), (0xBFFF, 255), (0xC000, 81),
+            (0xDFFF, 81), (0xE000, 81), (0xFDFF, 81), (0xFE00, 23),
+            (0xFE9F, 23), (0xFEA0, 255), (0xFEFF, 255), (0xFF80, 23),
+        ]:
+            state.update(GbH=address >> 8, GbL=address & 255)
+            for action in runtime.opcode(0x7E, 1):
+                action.run(state)
+            self.assertEqual(state["GbA"], expected, hex(address))
+
     def test_high_page_reads_match_absolute_reads(self):
         for offset in range(256):
             for op in (0xF0, 0xF2):

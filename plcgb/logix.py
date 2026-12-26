@@ -216,7 +216,10 @@ def runtime_scan(schedule, blocks=None):
         yield "    END_IF;"
         yield "    IF GbSpan > 0 THEN"
         yield "        GbBatch := GbBatch + GbSpan;"
-        yield "        IF GbWrite <> 0 THEN"
+        # Ordinary work RAM has no I/O side effects or video records.
+        yield "        IF (GbWrite AND 57344) = 49152 THEN"
+        yield "            GbMem[GbWrite] := GbData;"
+        yield "        ELSIF GbWrite <> 0 THEN"
         for action in engine.write_bus():
             yield from action.st("            ", record_video)
         yield "        END_IF;"

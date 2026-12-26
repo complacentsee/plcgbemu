@@ -22,33 +22,45 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule):
         machine.frame(key)
 
     capacity = schedule.blocks_per_scan * runtime.BATCH
-    translated = interpreted = dispatches = 0
+    heads = set(blocks) - {b.successor for b in blocks.values()}
+    translated = interpreted = dispatches = links = 0
 
     def visit(state):
-        nonlocal position, remaining, translated, interpreted, dispatches
+        nonlocal position, remaining, successor
+        nonlocal translated, interpreted, dispatches, links
         if remaining:
             remaining -= 1
         else:
-            block = blocks.get(state["GbPC"])
+            pc = state["GbPC"]
+            linked = pc == successor and position % capacity != 0
+            block = blocks.get(pc) if linked or pc in heads else None
             if (
                 block
                 and not state["GbHalted"]
                 and position % capacity + block.size <= capacity
             ):
                 translated += block.size
-                dispatches += 1
+                if linked:
+                    links += 1
+                else:
+                    dispatches += 1
+                successor = block.successor
                 remaining = block.size - 1
             else:
                 interpreted += 1
+                successor = None
         position += 1
 
     for key in keys[train:]:
         position = remaining = 0
+        successor = None
         machine.frame(key, on_step=visit)
         if remaining:
             raise AssertionError("translated section crossed a frame boundary")
     return {
         "sections": len(blocks),
+        "trace_entries": len(heads),
+        "chained_sections": links,
         "updates": len(keys) - train,
         "translated_dispatches": dispatches,
         "translated_steps": translated,

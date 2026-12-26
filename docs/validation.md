@@ -72,6 +72,25 @@ Host load varied substantially. The link sample runs without a browser, so chang
 
 Two additional 1,250-update replays swept the first video poll timing. On the 50% project, among gameplay updates with 141–149 blocks, the first read succeeded 92% of the time with a 5 ms lead and 62% with a 6 ms lead. Earlier polls often needed a retry. Alternating the original retry delay with a shorter delay in eight-command groups gave similar mean link overhead (9.79 and 9.81 ms after discarding the initial command). The 425 updates ended with identical memory. The viewer retains the original poll timing and command guard.
 
+### Chaining translated sections
+
+This comparison uses the divider-aware runtime at `a922a9d` as its baseline. The private cartridge, 619 training inputs, 384-section budget, 50% L61 profile and fast CIP client stayed fixed. The new build links frequent paths, combines repeated register-pair operations and shortens common memory accesses. The measurements cover all three changes together.
+
+On updates 620–719, outside the training inputs, the previous build made 41,372 trips through the main dispatcher, including 3,970 interpreted steps. An initial chaining experiment cut those trips to 23,910 but increased interpreted steps to 8,876. It averaged 28.01 and 27.75 FPS in Chrome. Training with the scan budget reduced interpreted steps to 4,321 and total trips to 22,457. The 384 sections formed 206 entry points. Compiled ST increased from 14,259 to 14,670 instructions. Free counts in the second controller memory pool fell from 137,631 to 131,906 out of 524,288.
+
+The hardware sample uses updates 560–719. Chrome then held Down for 100 more updates after the 725-update replay. The first three browser runs targeted 30 FPS. The last used the 60 FPS setting to measure headroom.
+
+| Build | Median PLC | p95 PLC | Link updates/s | Browser FPS | Draw p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous build | 24.96 ms | 39.65 ms | 26.25 | 26.22 | 46.4 ms |
+| Chained, fresh download | 22.42 ms | 35.98 ms | 28.37 | 28.88 | 46.1 ms |
+| Chained, reset | 22.38 ms | 36.68 ms | 28.31 | 23.75 | 77.4 ms |
+| Chained, 60 FPS setting | 22.48 ms | 36.41 ms | 28.34 | 29.75 | 42.2 ms |
+
+Median PLC time fell by about 10% in all three runs. The median CIP call count stayed at two. On the 99 intervals between Chrome draws, the fresh and reset runs averaged 23.06 and 23.03 ms of PLC execution respectively. The rest of the interval averaged 11.56 and 19.08 ms, including the link, viewer and pacing. The browser did not sustain 30 FPS.
+
+The offline checks compared all 384 sections and 206 chain entries against the interpreter with 36 randomized starting states each. The project passed Studio 20.01 export verification and 725- and 1,600-update replays on the paced emulator. The online routines matched after download. On the physical L61, every replay matched the reference PC, block count, scan count, display data and final 64 KiB snapshot. All 400 browser draws matched the expected pixels. No guest, major or minor controller faults were reported.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

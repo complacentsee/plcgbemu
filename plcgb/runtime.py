@@ -160,15 +160,20 @@ def access(address, source=None, dest=A, *, offset=0):
     # one common site. Capture the address before post-incrementing HL.
     if source is not None:
         return [S(WRITE, address), S(DATA, source)]
+    # Most loads read ROM, VRAM or work RAM. Keep the echo, unusable
+    # gap and I/O checks off those paths. Echo reads use the original
+    # work RAM byte, even when the shadow address contains stale data.
     return [
         S(ADDR, address),
-        Branch(within(ADDR, 0xE000, 0xFE00), [S(ADDR, E("-", ADDR, 0x2000))], []),
         S(DATA, mem(ADDR)),
-        Branch(within(ADDR, 0xFF00, 0xFF80), read_port(offset), []),
         Branch(
-            E("OR", within(ADDR, 0xA000, 0xC000), within(ADDR, 0xFEA0, 0xFF00)),
-            [S(DATA, 255)],
-            [],
+            E(">", ADDR, 0xDFFF),
+            [
+                Branch(E("<", ADDR, 0xFE00), [S(DATA, mem(E("-", ADDR, 0x2000)))], []),
+                Branch(within(ADDR, 0xFF00, 0xFF80), read_port(offset), []),
+                Branch(within(ADDR, 0xFEA0, 0xFF00), [S(DATA, 255)], []),
+            ],
+            [Branch(within(ADDR, 0xA000, 0xC000), [S(DATA, 255)], [])],
         ),
         S(dest, DATA),
     ]

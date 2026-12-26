@@ -28,6 +28,16 @@ def terminal(actions):
     return False
 
 
+def plain_ram(address):
+    """Addresses with no port, mirroring or open-bus behavior."""
+    return (
+        0x8000 <= address < 0xA000
+        or 0xC000 <= address < 0xE000
+        or 0xFE00 <= address < 0xFEA0
+        or 0xFF80 <= address < 0x10000
+    )
+
+
 def translate(rom, start, limit):
     """Only specialize sequential opcodes. Never assume register or RAM values."""
     pc = start
@@ -41,9 +51,18 @@ def translate(rom, start, limit):
         arg = int.from_bytes(rom[pc + 1 : pc + size], "little")
         if op == 0xCB:
             actions = extended(arg, rt.access)
-        elif op == 0xE0 and arg >= 128:
-            # Immediate stores to high RAM or IE have no I/O side effects.
-            actions = [Store(mem(0xFF00 + arg), A)]
+        elif op == 0xFA and arg < len(rom):
+            # Runtime cartridges are immutable, with no bank switching.
+            actions = [Store(A, rom[arg])]
+        elif op in (0xEA, 0xFA, 0xE0, 0xF0):
+            address = arg if size == 3 else 0xFF00 + arg
+            if not plain_ram(address):
+                actions = rt.opcode(op, size)
+            elif op in (0xEA, 0xE0):
+                # Store.st still records VRAM and OAM changes in order.
+                actions = [Store(mem(address), A)]
+            else:
+                actions = [Store(A, mem(address))]
         else:
             actions = rt.opcode(op, size)
         if size > 1:
@@ -53,19 +72,22 @@ def translate(rom, start, limit):
         operations.append(Store(PC, pc + size))
         operations.extend(actions)
         count += 1
-        if op in d.ENDS or op == 0xE9 or terminal(actions):
-            operations.append(Store("GbFaultPC", pc))
+        # One PC store per section also covers faults at the scan limit.
+        operations.append(Store("GbFaultPC", pc))
+        if terminal(actions) or op in d.ENDS or op == 0xE9:
             break
         pc += size
-    # These temporaries are redefined before use by the following instruction.
-    # Preserve GbData and GbWrite until the shared bus commit.
+    # Preserve the bus data until the deferred write commits. Other
+    # scratch registers can be discarded at the section boundary.
     scratch = {rt.LO, rt.WORD, rt.ADDR, "GbTmp"}
-    return Block(count, prune(forward(operations, {}), scratch))
+    if not terminal(operations):
+        scratch.add(rt.DATA)
+    return Block(count, prune(forward(operations, {}), scratch, keep_nh=False))
 
 
 def profile(rom, schedule, buttons, budget):
-    if not 1 <= budget <= 256:
-        raise ValueError("expected 1–256 hot blocks")
+    if not 1 <= budget <= 384:
+        raise ValueError("expected 1–384 hot blocks")
     machine = Machine(rom, schedule, runtime=True)
     limit = min(d.MAX_BLOCK, schedule.blocks_per_scan * rt.BATCH)
     candidates = {}
@@ -91,10 +113,10 @@ def profile(rom, schedule, buttons, budget):
     for keys in buttons:
         machine.frame(keys, on_step=visit)
     ranked = sorted(counts, key=lambda pc: counts[pc] * candidates[pc].size, reverse=True)
-    return {pc: candidates[pc] for pc in ranked[:budget] if candidates[pc].size > 1}
+    return {pc: candidates[pc] for pc in ranked[:budget]}
 
 
-def dispatch(blocks, pad, record):
+def dispatch(blocks, pad, record, capacity):
     """Bound the miss cost for a sparse set of PCs without a 32K lookup table."""
 
     def tree(entries, indent):
@@ -109,9 +131,15 @@ def dispatch(blocks, pad, record):
         yield f"{indent}CASE GbPC OF"
         for pc, block in entries:
             yield f"{indent}    {pc}:"
-            yield f"{indent}        GbSpan := {block.size};"
+            body = indent + "        "
+            if block.size > 1:
+                yield f"{body}IF GbBatch <= {capacity - block.size} THEN"
+                body += "    "
+            yield f"{body}GbSpan := {block.size};"
             for action in block.actions:
-                yield from action.st(indent + "        ", record)
+                yield from action.st(body, record)
+            if block.size > 1:
+                yield f"{indent}        END_IF;"
         yield f"{indent}END_CASE;"
 
     yield from tree(sorted(blocks.items()), pad)

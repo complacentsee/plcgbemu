@@ -204,16 +204,15 @@ def tag(parent, name, access="None", length=None, initial=None):
 def runtime_scan(schedule, blocks=None):
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
-    yield "    GbFaultPC := GbPC;"
     pad = "    "
     if blocks:
-        # Leave the end of each scan to the interpreter when there is
-        # insufficient budget to execute a whole translated block.
-        remaining = schedule.blocks_per_scan * engine.BATCH - max(b.size for b in blocks.values())
+        # Check the selected block's length. Single instructions always fit.
         yield "    GbSpan := 0;"
-        yield f"    IF (GbHalted = 0) AND (GbBatch <= {remaining}) THEN"
+        yield "    IF GbHalted = 0 THEN"
         yield "        GbWrite := 0;"
-        yield from aot.dispatch(blocks, "        ", record_video)
+        yield from aot.dispatch(
+            blocks, "        ", record_video, schedule.blocks_per_scan * engine.BATCH
+        )
         yield "    END_IF;"
         yield "    IF GbSpan > 0 THEN"
         yield "        GbBatch := GbBatch + GbSpan;"
@@ -223,6 +222,7 @@ def runtime_scan(schedule, blocks=None):
         yield "        END_IF;"
         yield "    ELSE"
         pad += "    "
+    yield f"{pad}GbFaultPC := GbPC;"
     yield f"{pad}GbBatch := GbBatch + 1;"
     for action in engine.step():
         yield from action.st(pad, record_video)

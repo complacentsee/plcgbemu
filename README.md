@@ -42,9 +42,12 @@ Use `--hot-blocks` with a representative input sequence to generate a single L5X
 ```sh
 python3 -m plcgb build --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
 python3 -m tools.roundtrip --acd acd --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
+python3 -m tools.runtime_cost --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64
 ```
 
-The second command optionally checks the generated project with `acd_go`. Choose a budget from 1 to 256. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
+The second command optionally checks the generated project with `acd_go`. The third trains on reset and the first four inputs, then estimates what fraction of guest steps would use translated sections over the remaining four inputs. Measure elapsed time separately on the target controller.
+
+Choose a budget from 1 to 384. Frequent single instructions qualify too. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
 
 ## Try Orbit
 

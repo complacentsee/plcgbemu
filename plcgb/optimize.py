@@ -71,14 +71,14 @@ def reads(x):
     return {x} if isinstance(x, str) else set()
 
 
-def prune(actions, dead):
+def prune(actions, dead, *, keep_nh=True):
     """Remove scalar stores overwritten on every path before their next use."""
     out = []
     for action in reversed(actions):
         if isinstance(action, Store):
             dst = action.target
             if isinstance(dst, str):
-                if dst in dead and dst != "GbNH":
+                if dst in dead and (not keep_nh or dst != "GbNH"):
                     continue
                 dead.add(dst)
             else:
@@ -86,7 +86,10 @@ def prune(actions, dead):
             dead.difference_update(reads(action.source))
         elif isinstance(action, Branch):
             left, right = dead.copy(), dead.copy()
-            yes, no = prune(action.yes, left), prune(action.no, right)
+            yes, no = (
+                prune(action.yes, left, keep_nh=keep_nh),
+                prune(action.no, right, keep_nh=keep_nh),
+            )
             if not yes and not no:
                 continue
             dead.clear()

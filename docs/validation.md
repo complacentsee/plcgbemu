@@ -29,6 +29,23 @@ With the same translated project, controller and firmware, four 725-update repla
 
 A separate headless Chrome test played the same next 100 inputs after each of the last three runs, targeting 30 FPS. Measured canvas draw rates were 19.58, 15.54 and 19.63 FPS respectively. Median link overhead in those browser runs was 10.71, 23.97 and 10.13 ms. Each test verified the full guest memory before play and matched all 100 displayed frames to the reference. This is a dedicated single-writer lab test. Other networks and controller workloads can change the benefit. See [fast CIP mode](design.md#fast-cip-mode) for the command sampling tradeoff and connection usage.
 
+### Broader runtime translation
+
+The next build kept the same L61, firmware, scan budget, input sequence and fast CIP client. It used `--runtime --hot-blocks 384`, including frequently executed single instructions. The selection used reset and 619 input masks. On the next 100 updates, the estimated share of guest steps in translated sections rose from 68.06% to 96.62% (114,218 of 118,212 steps). The other steps used the interpreter. To measure a new workload with [the offline coverage tool](../tools/runtime_cost.py), pass the full input sequence to `--buttons` and the number of training masks to `--train`. The automatic reset step is excluded from that count.
+
+The table compares the two earlier fast CIP runs with a fresh download and a reset of the larger project. PLC and link metrics use updates 560–719. Browser metrics use 100 additional draws after each 725-update replay, holding Down at the 30 FPS setting. Draw p95 is the nearest-rank gap between successive canvas draws.
+
+| Project and run | Median PLC | p95 PLC | Link updates/s | Browser FPS | Draw p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 123 sections, first | 35.09 ms | 57.80 ms | 18.63 | 19.58 | 68.5 ms |
+| 123 sections, second | 35.20 ms | 57.61 ms | 18.78 | 19.63 | 72.4 ms |
+| 384 sections, fresh | 21.93 ms | 34.25 ms | 25.38 | 26.33 | 47.5 ms |
+| 384 sections, reset | 21.86 ms | 34.53 ms | 25.38 | 25.94 | 47.4 ms |
+
+The median CIP call count stayed at two. The four full display refreshes outside the gameplay sample still took 0.51–1.12 seconds each over the link. The larger build increased compiled ST instructions from 7,122 to 13,116. Raw free counts in the second CIP memory pool fell from 277,905 to 172,841 out of 524,288. The first pool was unchanged.
+
+The offline comparison checked each translated section with 36 randomized starting states. The generated project passed a Studio export comparison and 725- and 1,600-update emulator replays. Both hardware replays matched the reference PC, scan counts, block counts, display bytes and final 64 KiB memory image. All 200 browser frames matched the reference pixels and execution counts. No guest or controller faults were observed.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.
@@ -40,7 +57,16 @@ On the paced L61 emulator, a synthetic 16-way selector tested the same condition
 | 16 ladder rungs via JSR | 5.34 | 5.31 | 5.17 |
 | One rung with 16 parallel branches via JSR | 4.98 | 5.19 | 5.06 |
 
-Each ladder branch used an EQU comparison followed by ADD and MOV. The single rung had less variation by arm than the ST routine. Inline ST was fastest on this test. The ACD round trip preserved the parallel branches as one rung. This test does not establish how many CP12 fetches occur or predict the physical cost of the ladder version.
+Each ladder branch used an EQU comparison followed by ADD and MOV. The ACD round trip preserved the parallel branches as one rung. The physical L61/B ran the same experiment three times with the same sampling and accumulator checks. The following times are microseconds per selection on hardware.
+
+| Implementation | First arm | Eighth arm | Last arm |
+| --- | ---: | ---: | ---: |
+| Inline ST CASE | 6.123 | 8.160 | 10.441 |
+| ST CASE via JSR | 12.135 | 14.148 | 16.475 |
+| 16 ladder rungs via JSR | 15.055 | 15.059 | 15.062 |
+| One rung with 16 parallel branches via JSR | 14.641 | 14.648 | 14.625 |
+
+The parallel rung had nearly constant cost across arms and beat the last arm of the ST subroutine. Inline ST was fastest in all three positions, so the runtime keeps its selector inline. These timings include the subroutine call where shown. They cannot tell us how many CP12 fetches a rung takes.
 
 ## Block optimization
 

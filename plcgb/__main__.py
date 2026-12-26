@@ -41,7 +41,7 @@ def main():
         "--hot-blocks",
         type=int,
         default=0,
-        help="specialize up to 256 runtime blocks using --keys or --buttons during build",
+        help="specialize up to 384 runtime blocks using --keys or --buttons during build",
     )
     parser.add_argument(
         "--fast-cip",
@@ -54,7 +54,7 @@ def main():
     if args.hot_blocks and (not args.runtime or args.command != "build"):
         parser.error("--hot-blocks requires build --runtime")
     if args.runtime and args.eager_flags:
-        parser.error("runtime always computes all flags")
+        parser.error("--eager-flags is only available for static builds")
     if args.eager_flags and args.command != "build":
         parser.error("--eager-flags applies only to build")
     if args.port is None:

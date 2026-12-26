@@ -346,12 +346,38 @@ def profile(rom, schedule, buttons, budget, *, visits=None):
     return tuple(sorted(counts, key=score, reverse=True)[:budget])
 
 
+def dispatch_pc(state):
+    """Physical PC after the ROM, bank and stack guards have passed."""
+    pc = state[c.PC]
+    return pc if pc < d.BANK else pc + state["GbOffset"]
+
+
 def train(rom, schedule, buttons, budget):
-    """Use the same physical block starts and CASE weights in tests and Logix."""
+    """Choose blocks, then count the handlers actually reached with them."""
     if not budget:
         return (), None
+    starts = profile(rom, schedule, buttons, budget)
+    if not starts:
+        return (), None
+
+    from .cycle_eval import compile_actions
+    from .model import Machine
+
+    # A translated block can absorb several instruction starts. Ordering
+    # the CASE labels by raw fetches would count these again, as well as
+    # instructions that ran on the single-instruction fallback.
     visits = Counter()
-    starts = profile(rom, schedule, buttons, budget, visits=visits)
+
+    def record(state):
+        visits[dispatch_pc(state)] += 1
+
+    model = Machine(
+        rom, schedule, runtime=True, clocked=True, rom_aot=True,
+        skip_idle=True, clock_blocks=starts,
+    )
+    model.cycle_step = compile_actions(model.actions, case_probe=(DISPATCH_KEY, record))
+    for key in bytes(1) + buttons:
+        model.frame(key)
     return starts, visits
 
 

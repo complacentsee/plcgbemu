@@ -906,6 +906,70 @@ On the physical L61, the same movement, repeat and long intervals used 206, 206 
 
 All replays matched the reference with zero major or minor faults. The trial saved 641 DINTs on hardware, using 480,964 of 524,288. It took slightly more PLC time than either original run across every interval. The project kept the original layout.
 
+## Ordering CASE labels by executed handlers
+
+The compiler used to count instruction starts while choosing which blocks to translate. That can give the wrong instruction priority. For example, if a translated block always executes a load and a comparison together, counting both makes the standalone comparison look busier than it is.
+
+The compiler kept the selected blocks and replayed the training inputs once more in the offline model. This pass counted the [actual dispatches](#counting-rom-dispatches) and used them to order both levels of CASE. In one local timing, profiling took 3.18 seconds with the second pass and 2.37 seconds without it. It adds no code or counters on the PLC.
+
+With the [128-block replay](#reproducing-the-comparison), the first pass counted 552,657 instruction starts through update 159. The second pass saw 399,128 handler selections. A check of every ROM position confirmed the same handler, fallback, timing and stack guard at all 65,536 addresses. Of 366 handlers, 225 changed slots. All other code and tables matched. Both projects compiled to 12,595 ST instructions and 15,441 translated operands with no warnings or dangling references. Studio 20.01 opened and exported the ACD.
+
+The four-dot comparisons covered 320 commands on the 64 KiB cartridge and 733 on the 32 KiB cartridge. Guest time, CPU and device state, memory and raster agreed with the reference. Handler counts and work per scan matched the previous optimized build. All 66 selected Mooneye tests, DMG Acid2 and the seven 600-update homebrew replays matched the previous build.
+
+The table estimates how many CASE labels the PLC would examine with a linear search. It adds the row and column positions, starting at one, for each handler that actually ran. Actual CP12 timing depends on the controller.
+
+| Cartridge and update range | Original order | New order | Reduction |
+|---|---:|---:|---:|
+| 64 KiB movement, 84–159 | 1,243,559 | 1,107,433 | 10.95% |
+| 64 KiB beyond training, 160–268 | 1,231,377 | 1,098,765 | 10.77% |
+| 32 KiB gameplay, 560–719 | 1,444,329 | 1,330,859 | 7.86% |
+| 32 KiB beyond training, 568–732 | 1,484,649 | 1,367,941 | 7.86% |
+
+### Paced L61 with reordered handlers
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 30.35 | 47.88 | 34.99 | 4 | 27.747 | 26.287 |
+| Movement repeat | 76 | 3 | 27.15 | 58.19 | 31.49 | 4 | 24.868 | 23.560 |
+| Long run | 236 | 2 | 22.23 | 57.00 | 25.27 | 3 | 33.239 | 24.225 |
+
+The short runs completed 76 commands with 72 changes of picture. The long run includes the repeat and had 172 changes in 236 commands. The three intervals took 2.739, 3.056 and 7.100 seconds including 355, 353 and 994 CIP requests. Emulated PLC time totaled 2.369, 2.455 and 5.640 seconds. One-minute host load moved from 6.20 to 6.18 and then 6.50. User memory fell by 19 DINTs to 482,748 of 524,288.
+
+In four additional movement runs the previous project went first and last at 27.67 and 27.62 updates/s. The trial ran in the middle at 28.49 and 23.55. Host load ranged from 5.62 to 8.15 and the faster project changed between pairs. These timings are too variable to attribute the difference to the compiler. All six replays matched and reported zero major or minor faults.
+
+### Physical L61 with reordered handlers
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 158.49 | 226.03 | 177.92 | 8 | 5.339 | 5.058 |
+| Movement repeat | 76 | 3 | 159.88 | 226.72 | 177.70 | 8 | 5.341 | 5.060 |
+| Long run | 236 | 2 | 132.98 | 221.22 | 150.11 | 7 | 6.976 | 5.084 |
+
+Compared with the [freshly reloaded original](#experiment-with-a-single-deadline-check), 148 of 152 movement commands finished faster on the PLC. Controller time fell 1.15% and 1.25% to 12.553 and 12.552 seconds. Bridge time fell to 14.235 and 14.231 seconds, including 686 and 710 CIP requests. Movement throughput rose 1.92% and 0.67%. The gains were much smaller than the reduction in estimated CASE searches.
+
+The long interval took 33.832 seconds with 28.644 seconds on the PLC and 1,821 CIP requests. Throughput rose 1.17%. With the last 51 static pictures excluded, the rate was **6.16 updates/s and 5.73 picture changes/s** through update 268. For the 109 commands beyond training through that last change, the rate rose from 6.745 to 6.895 updates/s. The two short intervals each used 206 scans. The long interval used 581.
+
+All 480 commands matched the program counter, blocks, scans, display bytes and raster. Both fault counts stayed at zero. The physical L61 used 481,586 of 524,288 user-memory DINTs, down 19. One-minute host load moved from 7.42 to 6.53 and then 3.94. Startup took 32.665 seconds with attachment and 30.733 after reset. The PLC spent about 0.5% longer on startup even though it ran movement faster.
+
+Across both short movement intervals, the controller averaged 165.2 ms per command and the rest of the round trip averaged 22.1 ms. At that overhead, 10 updates/s would allow 77.9 ms of PLC time and 20 would allow 27.9 ms. The controller remains the main bottleneck.
+
+
+### How much does a larger block budget buy?
+
+An offline sweep changed `--hot-blocks` in the same 320-update replay. Every budget matched the 128-block model on elapsed guest time and boundary state, including memory and raster. The table covers the 76 movement commands. The middle columns are offline measurements. The last column counts compiled instructions in the project for the sizes built with acd_go.
+
+| Blocks | Dispatches | Estimated CASE labels | Executed statements | Scans | Compiled ST instructions |
+|---:|---:|---:|---:|---:|---:|
+| 128 | 112,561 | 1,107,433 | 3,459,732 | 206 | 12,595 |
+| 144 | 111,306 | 1,110,744 | 3,443,222 | 206 | — |
+| 160 | 109,284 | 1,109,856 | 3,419,312 | 207 | — |
+| 176 | 107,949 | 1,107,496 | 3,395,198 | 203 | 13,922 |
+| 192 | 106,263 | 1,108,351 | 3,374,661 | 203 | 14,495 |
+| 224 | 103,652 | 1,143,531 | 3,342,981 | 203 | — |
+| 256 | 100,938 | 1,148,276 | 3,293,205 | 200 | — |
+
+The 192-block build added 1,900 ST instructions for three fewer scans. With 256 blocks the model reached the dispatcher less often, but searched more labels overall. The hardware tests kept the 128-block budget. Larger builds still need a controller memory check and a timing measurement.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

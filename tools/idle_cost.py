@@ -70,9 +70,7 @@ class DispatchCounts:
         }
 
     def observe(self, state):
-        pc = state["GbPC"]
-        if pc >= decode.BANK:
-            pc += state["GbOffset"]
+        pc = clockcode.dispatch_pc(state)
         self.banks[pc // decode.BANK] += 1
         code = state["GbCode"]
         if code & clockcode.TRAINED:

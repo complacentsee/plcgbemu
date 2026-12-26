@@ -152,7 +152,9 @@ The compiler assigns ordinary dispatch slots in rows of up to 16 instructions. E
 
 The PLC selects a row using bit 15 and bits 26–29 of the entry. Bits 22–25 then select an instruction or block within that row. Both CASE expressions mask the same entry directly. The trained and ordinary slots can have the same number because their rows differ in bit 15. Build the entry table and executable together whenever the layout changes.
 
-During training the compiler counts visits to physical ROM addresses, including ordinary instructions that cannot start a trained block. It ignores barriers. Frequently visited rows come first in the outer CASE. Within each row, frequently visited labels come first in the inner CASE. Ties use numeric order.
+The first training pass picks blocks. The compiler then replays the same inputs in the offline model with those blocks enabled. It counts a visit only when the PLC would actually select a handler. A single block can absorb several instructions that would otherwise count as separate visits. A rejected stack access, a split fetch or an instruction left for the four-dot scheduler does not count. The compiler uses the physical ROM address at the time of dispatch, so switching banks changes which block gets credit.
+
+The second pass sets the search order. Frequently visited rows come first in the outer CASE. Within each row, frequently visited labels come first in the inner CASE. Ties use numeric order.
 
 An instruction near the end of the first row can still take longer to find than the first instruction in the second row. The compiler estimates search work by adding the two positions. It assigns the busiest handlers to the cheapest slots and recalculates the row totals until no exchange lowers the estimate. Ordinary instructions may trade places only with others that share the same setup. Trained blocks can trade places with each other. The special HL row and unvisited slots stay in place.
 

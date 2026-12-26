@@ -787,6 +787,21 @@ class ClockCodeTests(unittest.TestCase):
         self.assertGreater(work[1], plain[1]["slots"])
         self.assertEqual(work[1], work[2])
 
+    def test_case_training_counts_only_admitted_physical_entries(self):
+        rom = cartridge("3e 02 ea 00 20 c3 00 40")
+        rom[0x8000:0x8005] = bytes.fromhex("c5 c1 04 18 fb")
+        starts, visits = clockcode.train(rom, Schedule(), b"", 16)
+        self.assertEqual(starts, clockcode.profile(rom, Schedule(), b"", 16))
+        # The first block absorbs the bank write. Its successor jumps
+        # to the switchable window, where only physical bank 2 runs.
+        self.assertIn(256, visits)
+        self.assertNotIn(258, visits)
+        self.assertTrue(any(pc >= 0x8000 for pc in visits))
+        self.assertFalse(any(0x4000 <= pc < 0x8000 for pc in visits))
+        self.assertIn(0x8001, visits)  # Ordinary POP, not a trained entry.
+        self.assertNotIn(0x8001, starts)
+        self.assertEqual((starts, visits), clockcode.train(rom, Schedule(), b"", 16))
+
     def test_dispatch_counts_only_admitted_handlers_in_the_mapped_bank(self):
         # Select bank 2, then loop there through PUSH, POP, INC and JR.
         rom = cartridge("3e 02 ea 00 20 c3 00 40")

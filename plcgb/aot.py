@@ -338,7 +338,7 @@ def traces(blocks, capacity, *, rom_aot=False):
         yield pc, Block(first.size, actions)
 
 
-def dispatch(blocks, pad, record, capacity, *, rom_aot=False):
+def dispatch(blocks, pad, record, capacity, *, rom_aot=False, bulk_dma=False):
     """Bound the miss cost for a sparse set of PCs without a 32K lookup table."""
 
     # With a larger profile a fifth CASE arm can avoid an extra tree
@@ -368,7 +368,7 @@ def dispatch(blocks, pad, record, capacity, *, rom_aot=False):
                 yield f"{body}IF GbBatch <= {capacity - block.size} THEN"
                 body += "    "
             for action in block.actions:
-                yield from action.st(body, record)
+                yield from action.st(body, record, bulk_dma=bulk_dma)
             if block.size > 1:
                 yield f"{indent}        END_IF;"
         yield f"{indent}END_CASE;"

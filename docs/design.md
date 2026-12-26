@@ -132,7 +132,7 @@ The guest PC and return addresses stay logical. The controller adds `GbOffset` o
 
 ### Sprite transfers
 
-A direct write to `$FF46` copies 160 bytes from the selected page into object RAM. Supported pages are `$00–$9F` and `$C0–$DF`. The model treats the transfer as atomic. The controller compares each byte before writing it and logs only changes in the display packet. Unchanged objects cost no packet entries. Transfers with more changes than the packet can hold use the existing full refresh.
+A direct write to `$FF46` copies 160 bytes from the selected page into object RAM. Supported pages are `$00–$9F` and `$C0–$DF`. The model treats the transfer as atomic. The default controller build compares each byte before writing it and logs only changes in the display packet. Unchanged objects cost no packet entries. Transfers with more changes than the packet can hold use the existing full refresh.
 
 The Game Boy has [bus restrictions during OAM DMA](https://gbdev.io/pandocs/OAM_DMA_Transfer.html). For games that install a transfer routine in high RAM, the translator accepts a CALL to a complete copy of `E0 46 3E 28 3D 20 FD C9` with the source page in A. It verifies these bytes after pushing the return address, on every taken call. The operation models the transfer, final countdown flags and return. It cannot model bus contention or arbitrary executable RAM.
 
@@ -223,6 +223,27 @@ After verifying the project and cartridge, the Go client creates one temporary g
 Each `DataTableReadBuffer` request names the instance. The response has two batch IDs of two bytes each and 424 bytes of data. The client checks the length, IDs, command, packet version, guest fault and frame markers. A stale frame still requires a retry. A format or service error stops the stream. The client requests deletion on stream exit, including after partial registration. Use Ctrl+C in the Python viewer for orderly shutdown.
 
 This table holds references to the existing change packet. The PLC still records display writes. The ordinary startup, reset and overflow reads of `GbMem` are unchanged. No new controller tags or application logic are required.
+
+### Buffered display pages
+
+Use `--buffered` on both `build` and `live`. The compiler replaces the write log with protocol 47002. The PLC still owns all guest state. A DMA instruction uses one bounded `COP` of 160 DINTs after the usual bus checks. Ordinary stores only need to track writes to tile graphics and the two background maps. Each region uses its last writing command as its revision. Revisions persist across clean updates and are cleared on reset.
+
+The PLC selects one half of `GbVideo[210]` with bit 8 of the command. It clears the two publication markers before executing and sets the leading marker last. All offsets below are DINTs relative to the start of that page.
+
+| Offset | Contents |
+| --- | --- |
+| 0, 104 | Matching completed command |
+| 1–6 | Version, guest fault, PC, blocks, scans and PLC time including packing |
+| 7–9 | Tile graphics revision and both map revisions |
+| 10–49 | 160 sprite attribute bytes, four per DINT, least significant byte first |
+| 50–55 | LCD control, scroll Y, scroll X and three palettes |
+| 56–79, 80–103 | First 96 bytes of each background map |
+
+The primary CIP connection writes commands and cycles between two registered page tables. Each poll includes the command guard. The PLC packs each 1,024-byte map into its half of `GbMaps[512]` on first publication and after a write. For each changed map, two additional readers fetch the remaining 232 DINTs in parallel. Each has a registered 116-DINT range per map and checks `GbDone` in the same reply. The client verifies all six tables against ordinary reads before sending input. It services idle connections during polling and releases all tables on shutdown.
+
+On attach, reset or a tile revision change the bridge reads all 6,144 tile bytes. It checks ownership, completion and faults again after any additional reads. The maps are shared, so the bridge finishes those reads before issuing the next command. Only the poll and reader maintenance overlap guest execution. There is no speculative input. A typical steady update needs a command write and one successful page poll. Retries, keepalives, resets and refreshes add requests.
+
+The bridge reconstructs all 8,358 display bytes, including the inactive map. The monitor counts changed bytes in the maps, sprites and registers between snapshots. A full refresh is labeled separately. The Python renderer reuses the previous image only when the entire encoded display matches exactly. Each response still carries fresh timing and input telemetry.
 
 ## Controller test procedure
 

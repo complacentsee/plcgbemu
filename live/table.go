@@ -23,9 +23,18 @@ type videoTable struct {
 	created            bool
 }
 
-const videoBytes = 4 * len(packet{})
-
 func (t *videoTable) register(s *session) error {
+	return t.registerRange(s, "GbVideo", 0, len(packet{}), "GbCommand")
+}
+
+func (t *videoTable) registerRange(s *session, tag string, start, count int, guard string) error {
+	path := gologix.NewPathBuilder().Symbolic(tag)
+	if start > 0 {
+		path.Element(gologix.CIPElement(start))
+	}
+	if path.Err != nil {
+		return path.Err
+	}
 	s.requests++
 	id, err := t.client.CreateDataTableBuffer()
 	if err != nil {
@@ -33,14 +42,14 @@ func (t *videoTable) register(s *session) error {
 	}
 	t.id, t.created = id, true
 	s.requests++
-	t.video, err = t.client.DataTableAddTag(id, uint16(videoBytes), gologix.NewPathBuilder().Symbolic("GbVideo").Bytes())
+	t.video, err = t.client.DataTableAddTag(id, uint16(4*count), path.Bytes())
 	if err != nil {
-		return fmt.Errorf("register GbVideo: %w", err)
+		return fmt.Errorf("register %s: %w", tag, err)
 	}
 	s.requests++
-	t.command, err = t.client.DataTableAddTag(id, 4, gologix.NewPathBuilder().Symbolic("GbCommand").Bytes())
+	t.command, err = t.client.DataTableAddTag(id, 4, gologix.NewPathBuilder().Symbolic(guard).Bytes())
 	if err != nil {
-		return fmt.Errorf("register GbCommand: %w", err)
+		return fmt.Errorf("register %s: %w", guard, err)
 	}
 	if t.video == t.command {
 		return errors.New("duplicate video table batch ID")
@@ -60,6 +69,11 @@ func (t *videoTable) close() error {
 }
 
 func (t *videoTable) read(p *packet) (int32, error) {
+	return t.readRange(p[:])
+}
+
+func (t *videoTable) readRange(p []int32) (int32, error) {
+	videoBytes := len(p) * 4
 	item, err := t.client.DataTableReadBuffer(t.id)
 	if err != nil {
 		return 0, fmt.Errorf("read video table: %w", err)

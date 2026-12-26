@@ -61,7 +61,13 @@ def main():
         "--rom-aot", action="store_true",
         help="compile every ROM entry to shared ST bodies, including computed jump targets",
     )
+    parser.add_argument(
+        "--buffered", action="store_true",
+        help="build or connect to a project with alternating packed display pages",
+    )
     args = parser.parse_args()
+    if args.buffered and args.command not in ("build", "live"):
+        parser.error("--buffered requires build or live")
     if args.rom_aot and (not args.runtime or args.command == "live"):
         parser.error("--rom-aot requires --runtime and an offline command")
     if args.data_table and args.command != "live":
@@ -89,7 +95,7 @@ def main():
             with closing(
                 Bridge(
                     args.controller, args.slot, rom, args.bridge,
-                    fast_cip=args.fast_cip, data_table=args.data_table,
+                    fast_cip=args.fast_cip, data_table=args.data_table, buffered=args.buffered,
                 )
             ) as bridge:
                 return serve(rom, args.port, bridge=bridge)
@@ -130,6 +136,7 @@ def main():
                     runtime=args.runtime,
                     hot_blocks=args.hot_blocks,
                     rom_aot=args.rom_aot,
+                    buffered=args.buffered,
                     buttons=inputs(args) if args.hot_blocks else b"",
                 )
             )

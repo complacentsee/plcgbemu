@@ -25,6 +25,7 @@ type videoRead struct {
 }
 
 type fastCIP struct {
+	pages          *displayPages
 	table          *videoTable
 	multi          func(any, ...any) error
 	open           func() (bulkReader, error)
@@ -127,6 +128,12 @@ func (s *session) bulk(tag string, ranges []sample) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if pages := s.fast.pages; pages != nil && pages.readers[0] != nil {
+				if i <= len(pages.readers) {
+					results[i] = read(pages.readers[i-1])
+				}
+				return
+			}
 			c, err := s.fast.open()
 			if err != nil {
 				return

@@ -57,12 +57,12 @@ class Case:
         for action in actions:
             action.run(state)
 
-    def st(self, pad, after_write=None):
+    def st(self, pad, after_write=None, *, bulk_dma=False):
         yield f"{pad}CASE {self.key} OF"
         for key, actions in self.arms.items():
             yield f"{pad}    {key}:"
             for action in actions:
-                yield from action.st(pad + "        ", after_write)
+                yield from action.st(pad + "        ", after_write, bulk_dma=bulk_dma)
         yield pad + "ELSE"
         yield pad + "    GbFault := 1;"
         yield pad + "END_CASE;"

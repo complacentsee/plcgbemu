@@ -1,4 +1,6 @@
 import base64
+import io
+import json
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
@@ -26,6 +28,43 @@ class PacketTests(unittest.TestCase):
             self.assertIn("-stream", argv)
             self.assertIn("-mbc1", argv)
             exchange.assert_called_with(rom)
+            bridge.close()
+
+    @patch("plcgb.live.Bridge.exchange")
+    @patch("plcgb.live.subprocess.Popen")
+    def test_buffered_bridge(self, popen, exchange):
+        rom = bytes(32768)
+        bridge = live.Bridge("lab", 0, rom, Path(__file__), buffered=True)
+        self.assertIn("-buffered", popen.call_args.args[0])
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        exchange.assert_called_with(rom)
+        bridge.close()
+
+    @patch("plcgb.live.pixels", wraps=display.pixels)
+    @patch("plcgb.live.subprocess.Popen")
+    def test_reuse_only_exact_display(self, popen, render):
+        data = bytearray(8358)
+        replies = io.BytesIO()
+        for i in range(1, 4):
+            if i == 3:
+                data[0] = 1
+            frame = {
+                "Command": 256 * i, "Blocks": i, "Scans": 1, "FrameUs": 1,
+                "Changes": 0, "Requests": 2, "Full": i == 1,
+                "Video": base64.b64encode(data).decode(),
+            }
+            replies.write(json.dumps(frame).encode() + b"\n")
+        replies.seek(0)
+        popen.return_value.stdout = replies
+        bridge = live.Bridge("lab", 0, bytes(32768), Path(__file__), buffered=True)
+        try:
+            bridge.exchange(b"0\n")
+            self.assertEqual(render.call_count, 1)
+            self.assertEqual(bridge.headers["Command"], 512)
+            bridge.exchange(b"0\n")
+            self.assertEqual(render.call_count, 2)
+            self.assertEqual(bridge.headers["Blocks"], 3)
+        finally:
             bridge.close()
 
     def test_display_memory(self):

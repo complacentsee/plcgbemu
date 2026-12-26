@@ -1,8 +1,10 @@
 """Build an offline Logix project. Never connect to a controller."""
 
+from textwrap import indent
 from xml.etree import ElementTree as ET
 
 from . import aot, romcode, timer
+from . import buffered as pages
 from . import runtime as engine
 from .compiler import SCALARS, compile_rom
 from .decode import TIMER
@@ -64,17 +66,18 @@ def record_video(pad, address):
     yield f"{pad}END_IF;"
 
 
-def execute_scan(code, banked, schedule):
+def execute_scan(code, banked, schedule, buffered=False):
     """Run one bounded batch per JSR. Check fault and yield after each block."""
     yield f"WHILE (GbCount < {schedule.blocks_per_scan}) AND (GbYield = 0) AND (GbFault = 0) DO"
     yield "    GbFaultPC := GbPC;"
-    for line in dispatch(code, banked):
+    for line in dispatch(code, banked, buffered):
         yield "    " + line
     yield "    GbCount := GbCount + 1;"
     yield "END_WHILE;"
 
 
-def dispatch(code, banked=False):
+def dispatch(code, banked=False, buffered=False):
+    record = pages.record if buffered else record_video
     if banked:
         yield "GbDispatch := GbPC;"
         yield "IF GbPC >= 32768 THEN"
@@ -88,28 +91,38 @@ def dispatch(code, banked=False):
     for pc, actions in code.items():
         yield f"    {pc}:"
         for action in actions:
-            yield from action.st("        ", record_video)
+            yield from action.st("        ", record, bulk_dma=buffered)
     yield "ELSE"
     yield "    GbFault := 1;"
     yield "END_CASE;"
 
 
-def reset_lines(banked=False, timed=False, preloaded=False):
+def reset_lines(banked=False, timed=False, preloaded=False, buffered=False):
     if timed:
         for name in timer.TAGS:
             yield f"{name} := 0;"
     if banked:
         yield "GbOffset := 0;"
-    yield "GbVideo[0] := 0;"
-    yield f"GbVideo[1] := {VIDEO_VERSION};"
-    yield "GbVideo[2] := 0;"
-    yield f"GbVideo[{VIDEO_END}] := 0;"
+    if buffered:
+        yield from pages.reset()
+    else:
+        yield "GbVideo[0] := 0;"
+        yield f"GbVideo[1] := {VIDEO_VERSION};"
+        yield "GbVideo[2] := 0;"
+        yield f"GbVideo[{VIDEO_END}] := 0;"
     for key in dict.fromkeys((*PUBLIC, *SCALARS, *WORK, "GbCommand")):
         initial = 32768 if preloaded and key == "GbInit" else RESET.get(key, 0)
         yield f"{key} := {initial};"
 
 
-def main(schedule=DEFAULT.schedule, preloaded=False):
+def main(schedule=DEFAULT.schedule, preloaded=False, buffered=False):
+    start = pages.start() if buffered else f"""GbVideo[0] := 0;
+GbVideo[{VIDEO_END}] := 0;
+GbCursor := 8;"""
+    prepare = indent("\n".join(pages.publish()), " " * 16) + "\n" if buffered else ""
+    offset = "GbCursor + " if buffered else ""
+    changes = "" if buffered else "GbVideo[7] := GbCursor - 8;\n                "
+    front = "GbCursor" if buffered else "0"
     io = "\n".join(f"        GbMem[{address}] := {byte};" for address, byte in IO.items())
     clear = f"COP(GbZero[0],GbMem[GbInit],{schedule.init_words});"
     init = clear if preloaded else f"""IF GbInit < 32768 THEN
@@ -130,9 +143,7 @@ ELSIF GbFault = 0 THEN
         JSR(BeginRun,0);
     END_IF;
     IF (GbRequest = 0) AND (GbNext >= 256) AND (GbNext <> GbDone) THEN
-        GbVideo[0] := 0;
-        GbVideo[{VIDEO_END}] := 0;
-        GbCursor := 8;
+{indent(start, " " * 8)}
         GbDone := 0;
         GbRequest := GbNext;
         GbKeys := GbRequest AND 255;
@@ -149,28 +160,27 @@ ELSIF GbFault = 0 THEN
         GbBlocks := GbBlocks + GbCount;
         IF GbFault = 0 THEN
             IF GbYield <> 0 THEN
-                GSV(WallClockTime,,CurrentValue,GbClock[0]);
+{prepare}                GSV(WallClockTime,,CurrentValue,GbClock[0]);
                 GbFrameUs := (GbClock[0] AND 16#3FFFFFFF) - GbStart;
                 IF GbFrameUs < 0 THEN
                     GbFrameUs := GbFrameUs + 1073741824;
                 END_IF;
                 GbFaultPC := 0;
-                GbVideo[3] := GbPC;
-                GbVideo[4] := GbBlocks;
-                GbVideo[5] := GbScans;
-                GbVideo[6] := GbFrameUs;
-                GbVideo[7] := GbCursor - 8;
-                GbDone := GbRequest;
-                GbVideo[{VIDEO_END}] := GbRequest;
-                GbVideo[0] := GbRequest;
+                GbVideo[{offset}3] := GbPC;
+                GbVideo[{offset}4] := GbBlocks;
+                GbVideo[{offset}5] := GbScans;
+                GbVideo[{offset}6] := GbFrameUs;
+                {changes}GbDone := GbRequest;
+                GbVideo[{offset}{VIDEO_END}] := GbRequest;
+                GbVideo[{front}] := GbRequest;
                 GbRequest := 0;
             ELSIF GbScans >= {schedule.max_scans} THEN
                 GbFault := 5;
             END_IF;
         END_IF;
         IF GbFault <> 0 THEN
-            GbVideo[3] := GbFaultPC;
-            GbVideo[2] := GbFault;
+            GbVideo[{offset}3] := GbFaultPC;
+            GbVideo[{offset}2] := GbFault;
         END_IF;
     END_IF;
 END_IF;"""
@@ -206,7 +216,8 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def runtime_scan(schedule, blocks=None, image=None):
+def runtime_scan(schedule, blocks=None, image=None, buffered=False):
+    record = pages.record if buffered else record_video
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
     pad = "    "
@@ -216,8 +227,8 @@ def runtime_scan(schedule, blocks=None, image=None):
         yield "    IF GbHalted = 0 THEN"
         yield "        GbWrite := 0;"
         yield from aot.dispatch(
-            blocks, "        ", record_video, schedule.blocks_per_scan * engine.BATCH,
-            rom_aot=image is not None,
+            blocks, "        ", record, schedule.blocks_per_scan * engine.BATCH,
+            rom_aot=image is not None, bulk_dma=buffered,
         )
         yield "    END_IF;"
         yield "    IF GbSpan > 0 THEN"
@@ -231,7 +242,7 @@ def runtime_scan(schedule, blocks=None, image=None):
         yield f"{write_pad}    GbMem[GbWrite] := GbData;"
         yield f"{write_pad}ELSE" if image else f"{write_pad}ELSIF GbWrite <> 0 THEN"
         for action in engine.write_bus():
-            yield from action.st(write_pad + "    ", record_video)
+            yield from action.st(write_pad + "    ", record, bulk_dma=buffered)
         yield f"{write_pad}END_IF;"
         if image:
             yield "        END_IF;"
@@ -240,7 +251,7 @@ def runtime_scan(schedule, blocks=None, image=None):
     yield f"{pad}GbFaultPC := GbPC;"
     yield f"{pad}GbBatch := GbBatch + 1;"
     for action in image.step() if image else engine.step():
-        yield from action.st(pad, record_video)
+        yield from action.st(pad, record, bulk_dma=buffered)
     if blocks:
         yield "    END_IF;"
     yield "END_WHILE;"
@@ -252,7 +263,7 @@ def runtime_scan(schedule, blocks=None, image=None):
 
 def project(
     rom, target=DEFAULT, *, eager_flags=False, runtime=False,
-    hot_blocks=0, buttons=b"", rom_aot=False,
+    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False,
 ):
     if rom_aot and not runtime:
         raise ValueError("ROM translation requires runtime mode")
@@ -295,7 +306,9 @@ def project(
     tag(tags, "GbCommand", "Read/Write")
     for name in PUBLIC:
         tag(tags, name, "Read Only")
-    tag(tags, "GbVideo", "Read Only", VIDEO_END + 1)
+    tag(tags, "GbVideo", "Read Only", 2 * pages.PAGE_WORDS if buffered else VIDEO_END + 1)
+    if buffered:
+        tag(tags, "GbMaps", "Read Only", 512)
     # Unbanked runtime writes cannot modify the cartridge window. Initialize
     # it once in the project and clear only writable memory on each reset.
     initial = bytes(rom) + bytes(32768) if image else None
@@ -309,6 +322,9 @@ def project(
         Disabled="false",
     )
     local = sub(program, "Tags")
+    if buffered:
+        for name in pages.LOCALS:
+            tag(local, name)
     if image:
         for name, table in image.tables().items():
             tag(local, name, length=len(table), initial=table)
@@ -341,15 +357,15 @@ def project(
     for name, lines in [
         (
             "BeginRun",
-            list(reset_lines(banked, timed, preloaded=rom_aot))
+            list(reset_lines(banked, timed, preloaded=rom_aot, buffered=buffered))
             + (["GbPhase := 0;", "GbTicks := 0;"] if runtime else []),
         ),
-        ("StepScan", main(target.schedule, preloaded=rom_aot).splitlines()),
+        ("StepScan", main(target.schedule, preloaded=rom_aot, buffered=buffered).splitlines()),
         (
             "ExecuteBlock",
-            runtime_scan(target.schedule, blocks, image)
+            runtime_scan(target.schedule, blocks, image, buffered)
             if runtime
-            else execute_scan(code, banked, target.schedule),
+            else execute_scan(code, banked, target.schedule, buffered),
         ),
     ]:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")

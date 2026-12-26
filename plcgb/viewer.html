@@ -186,7 +186,7 @@ async function loop(){
     el('plc').textContent=(Number(h('FrameUs'))/1000).toFixed(2)+' ms';
     el('link').textContent=(Number(h('LinkUs'))/1000).toFixed(1)+' ms';
     el('requests').textContent=h('Requests');
-    el('transfer').textContent=h('Full')==='True'?'Full display':h('Changes')+' display writes';
+    el('transfer').textContent=h('Full')==='True'?'Full display':h('Changes')+(h('Buffered')==='True'?' changed bytes':' display writes');
    }else count=path==='/reset'?0:count+1;
    el('frame').textContent=count;
    el('blocks').textContent=h('Blocks');

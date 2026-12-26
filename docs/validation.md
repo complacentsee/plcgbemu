@@ -235,7 +235,28 @@ With four readers, queuing a second page reduced the mean interval between compl
 
 A smaller snapshot could reuse the 6,144 bytes of tile graphics on the viewer. The entire active background map (1,024 bytes), sprite attributes and LCD registers fit in 1,192 bytes with padding. An equivalent three-table read averaged 7.17 ms over 100 transfers with one page in flight.
 
-In two offline replays of 1,250 and 1,600 updates, tile graphics stayed constant during the gameplay intervals. The viewer simulation skipped two of every three updates and refreshed the cache by comparing tile bytes on delivery. All 949 delivered frames matched the reference pixel for pixel. A live implementation would need a tile revision that survives missed updates, a refresh on revision changes and protection against mixing pages from different updates. The live client still uses incremental updates.
+In two offline replays of 1,250 and 1,600 updates, tile graphics stayed constant during the gameplay intervals. The viewer simulation skipped two of every three updates and refreshed the cache by comparing tile bytes on delivery. All 949 delivered frames matched the reference pixel for pixel. A live implementation would need a tile revision that survives missed updates, a refresh on revision changes and protection against mixing pages from different updates. The default live client still uses incremental updates.
+
+### Buffered pages on the physical L61
+
+The [buffered protocol](design.md#buffered-display-pages) sends the sprite attributes, LCD registers, three revisions and the first 96 bytes of **both** maps in a single poll. A changed map costs two parallel tail reads. In the reference gameplay replay, every update used sprite DMA and just two of 690 updates wrote to a map. The implementation preserves the inactive map as well as the visible one.
+
+The table pools two 1,250-update runs per build on the same L61/B with a 50% time slice. The earlier incremental baseline used the registered table at `51bb4a6`. The new 576-section build also includes deferred register assignments. These measurements compare the two builds as a whole. Times exclude attachment, reset and the first command.
+
+| Interval | Method | Updates | CIP requests | Mean PLC | Mean link | Link p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Transitions (500–559) | Incremental | 120 | 1,327 | 54.83 ms | 80.05 ms | 466.88 ms |
+| Transitions (500–559) | Buffered | 120 | 901 | 55.77 ms | 69.18 ms | 218.77 ms |
+| Gameplay (560–1249) | Incremental | 1,380 | 3,395 | 20.96 ms | 27.03 ms | 37.96 ms |
+| Gameplay (560–1249) | Buffered | 1,380 | 3,486 | 20.74 ms | 27.06 ms | 38.21 ms |
+
+Mean total link time over updates 1–1249 fell from 29.30 to 28.70 seconds. Two of the four large transitions avoided a full tile refresh. Transition time fell 13.6% and request count fell 32.1%. Steady gameplay stayed near 37 updates/s. The extra readers require periodic ownership checks. An exploratory run varying retry delay and predicting periodic slow updates averaged 37.06 updates/s. The client retains the original adaptive timing.
+
+The Python viewer reused identical display images on 658 of 690 updates. Two offline passes per method produced identical pixels. Mean decode and render time per update fell from 0.274 to 0.014 ms. In Chrome, two 100-draw runs at a requested 60 FPS averaged 34.96 FPS with buffering and 35.26 FPS with the earlier registered table. All 200 buffered frames matched the reference. This sample shows no clear gameplay speedup.
+
+The first hardware build returned correct display bytes but recorded 5,744 minor events (mask `0x10`). The replay contained exactly 5,744 high bytes equal to 128 in packed words. The original expression multiplied a sign-extended high byte by 16,777,216. The revised code masks the high byte to seven bits before multiplying, then sets bit 31 with OR. Both versions passed emulated replay, so the emulator alone would have missed the fault.
+
+The corrected project passed ACD round trip, Studio 20.01 export, two emulated replays and all physical replays with zero major or minor faults. Complete physical snapshots after each replay matched all 65,536 reference bytes. Before attaching the viewer, the controller reported 13,637 bytes free in its 524,288-byte pool, down from 15,318 with the earlier project. The option requires a matching build and viewer.
 
 ### Register and flag assignments at trace exits
 

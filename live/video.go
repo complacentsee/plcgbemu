@@ -42,6 +42,8 @@ type picture struct {
 	Video                                        []byte
 }
 
+const displayBytes = 8192 + 160 + 6
+
 var areas = [][2]int{{0x8000, 0xa000}, {0xfe00, 0xfea0}, {0xff40, 0xff41}, {0xff42, 0xff44}, {0xff47, 0xff4a}}
 
 func (s *session) refresh() error {
@@ -89,20 +91,31 @@ func (s *session) apply(words []int32) error {
 
 func (s *session) poll(cmd int32) (packet, error) {
 	var p packet
+	version, name := int32(videoVersion), "GbVideo[0]"
+	if f := s.fast; f != nil && f.pages != nil {
+		version = pageVersion
+		if pageIndex(cmd) == 1 {
+			name = "GbVideo[105]"
+		}
+	}
 	// Before table registration, take a plain read to verify the layout.
 	if f := s.fast; f != nil && (f.table == nil || f.table.created) {
 		s.requests++
-		command, err := f.readVideo(&p)
+		read := f.readVideo
+		if f.pages != nil && pageIndex(cmd) == 1 {
+			read = f.pages.odd.read
+		}
+		command, err := read(&p)
 		if err != nil {
 			return p, err
 		}
 		if command != cmd {
 			return p, errors.New("controller command changed during video read")
 		}
-	} else if err := s.Read("GbVideo[0]", p[:]); err != nil {
+	} else if err := s.Read(name, p[:]); err != nil {
 		return p, fmt.Errorf("read GbVideo (requires a video-enabled build): %w", err)
 	}
-	if p[1] != videoVersion {
+	if p[1] != version {
 		return p, errors.New("unsupported video protocol")
 	}
 	if p[2] != 0 {
@@ -114,23 +127,47 @@ func (s *session) poll(cmd int32) (packet, error) {
 func (s *session) capture(cmd int32, full bool) (picture, error) {
 	var out picture
 	deadline := time.Now().Add(s.limit)
+	var pages *displayPages
+	if s.fast != nil {
+		pages = s.fast.pages
+	}
+	old := s.last
+	if pages != nil {
+		old = pages.stamps[pageIndex(cmd)]
+	}
 	if !full {
+		started := time.Now()
+		if pages != nil {
+			if err := pages.keepAlive(s, cmd); err != nil {
+				return out, err
+			}
+		}
 		if wait := s.fast.delay(); wait > 0 && wait < s.limit {
-			time.Sleep(wait)
+			time.Sleep(wait - time.Since(started))
 		}
 	}
 	for polls := 1; ; polls++ {
+		if pages != nil && polls > 1 {
+			if err := pages.keepAlive(s, cmd); err != nil {
+				return out, err
+			}
+		}
 		p, err := s.poll(cmd)
 		received := time.Now()
 		if err != nil {
 			return out, err
 		}
 		if p[0] == cmd && p[end] == cmd {
-			if p[7] < 0 || p[7] > changes+1 || p[4] < 1 || p[5] < 1 {
+			if p[4] < 1 || p[5] < 1 || pages == nil && (p[7] < 0 || p[7] > changes+1) {
 				return out, errors.New("invalid video packet")
 			}
-			full = full || p[7] > changes
-			if full {
+			if pages != nil {
+				p[7], full, err = pages.decode(s, &p, full)
+				if err != nil {
+					return out, err
+				}
+			} else if full || p[7] > changes {
+				full = true
 				if err := s.refresh(); err != nil {
 					return out, err
 				}
@@ -143,12 +180,13 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 			s.last = cmd
 			s.fast.observe(full, p[6], received, polls)
 			out = picture{Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
+			out.Video = make([]byte, 0, displayBytes)
 			for _, area := range areas {
 				out.Video = append(out.Video, s.mem[area[0]:area[1]]...)
 			}
 			return out, nil
 		}
-		if (p[0] != 0 && p[0] != s.last && p[0] != cmd) || (p[end] != 0 && p[end] != s.last && p[end] != cmd) {
+		if (p[0] != 0 && p[0] != old && p[0] != cmd) || (p[end] != 0 && p[end] != old && p[end] != cmd) {
 			return out, errors.New("another client advanced the display")
 		}
 		if time.Now().After(deadline) {
@@ -193,12 +231,18 @@ func (s *session) attach(rom []byte) (picture, error) {
 		if err := s.fast.table.register(s); err != nil {
 			return picture{}, err
 		}
-		actual, err := s.poll(prev)
-		if err != nil {
-			return picture{}, err
-		}
-		if actual != reference {
-			return picture{}, errors.New("video table differs from idle GbVideo")
+		if d := s.fast.pages; d != nil {
+			if err := d.register(s, prev, reference); err != nil {
+				return picture{}, err
+			}
+		} else {
+			actual, err := s.poll(prev)
+			if err != nil {
+				return picture{}, err
+			}
+			if actual != reference {
+				return picture{}, errors.New("video table differs from idle GbVideo")
+			}
 		}
 	}
 	s.last = prev
@@ -248,6 +292,10 @@ func (s *session) advance(keys int) (picture, error) {
 		if err := checkIdle(s, 0); err != nil {
 			return picture{}, err
 		}
+		if s.fast != nil && s.fast.pages != nil {
+			s.fast.pages.stamps = [2]int32{}
+			s.fast.pages.rev = [3]int32{}
+		}
 		s.last = 0
 		keys = 0
 	}
@@ -276,6 +324,9 @@ func (s *session) exclusive() error {
 func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool, fast *fastCIP) (err error) {
 	if fast != nil && fast.table != nil {
 		defer func() { err = errors.Join(err, fast.table.close()) }()
+		if fast.pages != nil {
+			defer func() { err = errors.Join(err, fast.pages.close()) }()
+		}
 	}
 	s := &session{c: c, limit: limit, fast: fast}
 	src := bufio.NewReader(in)
@@ -327,6 +378,11 @@ func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, bank
 			}
 			lastActivity = time.Now()
 		case <-tick.C:
+			if fast != nil && fast.pages != nil && time.Since(lastActivity) >= 500*time.Millisecond {
+				if err := fast.pages.keepAlive(s, s.last); err != nil {
+					return err
+				}
+			}
 			if s.fast != nil && time.Since(lastActivity) < 500*time.Millisecond {
 				continue
 			}

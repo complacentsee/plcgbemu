@@ -65,7 +65,7 @@ class Store:
         else:
             state["GbMem"][value(self.target.left, state)] = n
 
-    def st(self, pad, after_write=None):
+    def st(self, pad, after_write=None, *, bulk_dma=False):
         yield f"{pad}{self.target} := {self.source};"
         if after_write and isinstance(self.target, Expr):
             yield from after_write(pad, self.target.left)
@@ -81,14 +81,14 @@ class Branch:
         for action in self.yes if value(self.cond, state) else self.no:
             action.run(state)
 
-    def st(self, pad, after_write=None):
+    def st(self, pad, after_write=None, *, bulk_dma=False):
         yield f"{pad}IF {self.cond} THEN"
         for action in self.yes:
-            yield from action.st(pad + "    ", after_write)
+            yield from action.st(pad + "    ", after_write, bulk_dma=bulk_dma)
         if self.no:
             yield pad + "ELSE"
             for action in self.no:
-                yield from action.st(pad + "    ", after_write)
+                yield from action.st(pad + "    ", after_write, bulk_dma=bulk_dma)
         yield pad + "END_IF;"
 
 
@@ -108,11 +108,14 @@ class CopyOam:
             source = state["GbRom"]
         ram[0xFE00:0xFEA0] = source[start : start + 160]
 
-    def st(self, pad, after_write=None):
+    def st(self, pad, after_write=None, *, bulk_dma=False):
         yield f"{pad}GbAddr := {self.page} * 256;"
         source = mem("GbAddr")
         if self.window:
             source = Expr("rom", Expr("+", "GbAddr", "GbOffset"))
+        if bulk_dma:
+            yield f"{pad}COP({source},GbMem[65024],160);"
+            return
         yield f"{pad}GbTmp := 65024;"
         yield f"{pad}WHILE GbTmp < 65184 DO"
         yield f"{pad}    IF GbMem[GbTmp] <> {source} THEN"

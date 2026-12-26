@@ -74,7 +74,7 @@ def validate(source, exported, rom, report):
 
 def run(
     acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False,
-    hot_blocks=0, buttons=b"", rom_aot=False,
+    hot_blocks=0, buttons=b"", rom_aot=False, buffered=False,
 ):
     with TemporaryDirectory() as folder:
         path = Path(folder)
@@ -83,7 +83,7 @@ def run(
         src.write_bytes(
             project(
                 rom, target, eager_flags=eager_flags, runtime=runtime,
-                hot_blocks=hot_blocks, buttons=buttons, rom_aot=rom_aot,
+                hot_blocks=hot_blocks, buttons=buttons, rom_aot=rom_aot, buffered=buffered,
             )
         )
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
@@ -121,6 +121,7 @@ if __name__ == "__main__":
         "--rom-aot", action="store_true",
         help="compile every ROM entry to shared ST bodies, including computed jump targets",
     )
+    cli.add_argument("--buffered", action="store_true", help="check alternating packed display pages")
     args = cli.parse_args()
     if args.rom_aot and not args.runtime:
         cli.error("--rom-aot requires --runtime")
@@ -133,10 +134,10 @@ if __name__ == "__main__":
     result = {
         "runtime" if args.runtime else "default": run(
             args.acd, rom, target, runtime=args.runtime,
-            rom_aot=args.rom_aot, hot_blocks=args.hot_blocks,
+            rom_aot=args.rom_aot, hot_blocks=args.hot_blocks, buffered=args.buffered,
             buttons=inputs(args) if args.hot_blocks else b"",
         )
     }
     if args.compare_flags:
-        result["eager"] = run(args.acd, rom, target, eager_flags=True)
+        result["eager"] = run(args.acd, rom, target, eager_flags=True, buffered=args.buffered)
     print(json.dumps(result, sort_keys=True))

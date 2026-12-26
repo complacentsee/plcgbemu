@@ -32,7 +32,7 @@ def unpack(video):
 
 class Bridge:
     def __init__(
-        self, controller, slot, rom, executable, *, fast_cip=False, data_table=False
+        self, controller, slot, rom, executable, *, fast_cip=False, data_table=False, buffered=False
     ):
         if len(rom) not in (32768, 65536) or not controller or not 0 <= slot <= 255:
             raise ValueError("live mode needs a controller, a valid slot and a 32 or 64 KiB ROM")
@@ -41,14 +41,17 @@ class Bridge:
                 "build the CIP client first with (cd live && go build -o ../build/live .)"
             )
         print("Checking the controller and cartridge over CIP…", flush=True)
+        self.buffered = buffered
+        self._video = None
         self.proc = subprocess.Popen(
             [Path(executable).resolve(), "-controller", controller, "-slot", str(slot), "-stream"]
             + (["-mbc1"] if len(rom) == 65536 else [])
             + (["-fast-cip"] if fast_cip else [])
-            + (["-data-table"] if data_table else []),
+            + (["-data-table"] if data_table else [])
+            + (["-buffered"] if buffered else []),
             # Let the parent turn Ctrl+C into EOF so the Go client can
             # release its registered table before disconnecting.
-            start_new_session=data_table,
+            start_new_session=data_table or buffered,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -80,13 +83,22 @@ class Bridge:
             raise RuntimeError("CIP client stopped. Check the terminal before reconnecting.")
         elapsed = round((monotonic() - start) * 1_000_000)
         packet = json.loads(data)
-        image = pixels(unpack(packet["Video"]))
+        # Many updates advance the guest clock or rewrite identical display
+        # bytes. Reuse the render only on an exact display match. Telemetry
+        # and the next input still advance independently of pixel changes.
+        video = packet["Video"]
+        if not video or not isinstance(video, str):
+            raise ValueError("missing display image")
+        if video != self._video:
+            self.image = pixels(unpack(video))
+            self._video = video
         self.headers = {
             k: packet[k]
             for k in ("Command", "Blocks", "Scans", "FrameUs", "Changes", "Requests", "Full")
         }
+        if self.buffered:
+            self.headers["Buffered"] = True
         self.headers["LinkUs"] = elapsed
-        self.image = image
 
     def snapshot(self, key=None):
         if self.proc.poll() is not None:

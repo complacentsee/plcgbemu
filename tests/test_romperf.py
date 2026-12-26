@@ -4,11 +4,12 @@ import unittest
 from collections import Counter
 
 from plcgb import aot, romcode, runtime
-from plcgb.ir import Branch
+from plcgb.ir import Branch, Expr, Store, mem
 from plcgb.logix import record_video
 from plcgb.model import Machine
 from plcgb.probe import cartridge
 from plcgb.target import Schedule
+from tools.runtime_cost import measure
 
 
 class TraceTests(unittest.TestCase):
@@ -84,6 +85,107 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(blocks[0x157].successor == 0x158, page in (0xC0, 0xE0))
         self.assertEqual(list(record_video("", aot.WORK_ADDRESS)), [])
         self.assertTrue(list(record_video("", runtime.WRITE)))
+
+    def test_secondary_entry_runs_one_section(self):
+        # Alternate two short sections. On some iterations the second starts
+        # a new scan, so entering it through the first guard is impossible.
+        code = (
+            [0x06, 180] + [0x18, 0] * 7 + [0x0C, 0x18, 0, 0x0C, 0x05, 0x20, 0xF9, 0x76]
+        )
+        rom = cartridge(bytes(code))
+        blocks = aot.profile(rom, Schedule(3), b"", 32, rom_aot=True)
+        sides = {pc for pc, b in blocks.items() if b.side_entry}
+        self.assertEqual(sides, {0x163})
+        self.assertLessEqual(len(sides), len(blocks) // 8)
+        heads = dict(aot.traces(blocks, 24, rom_aot=True))
+        self.assertIn(0x163, heads)
+        for pc, span, c in [(0x160, 5, 2), (0x163, 3, 1)]:
+            s = Machine(rom, runtime=True).state
+            s.update(GbPC=pc, GbB=42, GbC=0, GbSpan=0, GbBatch=0)
+            for op in heads[pc].actions:
+                op.run(s)
+            self.assertEqual((s["GbSpan"], s["GbC"], s["GbB"]), (span, c, 41))
+            self.assertEqual((s["GbPC"], s["GbFaultPC"]), (0x160, 0x165))
+
+        # Repeat the loop in a VBlank handler. One held-out update enters
+        # the secondary section directly 14 times and via the link 150 times.
+        setup = bytes.fromhex("31 ff cf 3e 01 ea ff ff fb 76 18 fd")
+        handler = bytes(code[:-1]) + b"\xd9"
+        rom = cartridge(setup + handler, vblank=0x150 + len(setup))
+        result = measure(rom, "..", 1, 32, Schedule(3), rom_aot=True)
+        self.assertEqual(result["side_entries"], 1)
+        self.assertEqual(result["side_dispatches"], 14)
+        self.assertEqual(result["chained_sections"], 150)
+        self.assertEqual(result["translated_steps"], 912)
+
+    def test_direct_entry_does_not_copy_the_rest_of_the_chain(self):
+        rom = cartridge(bytes.fromhex("04 04 04 04 76"))
+        blocks = {
+            0x150: aot.translate(rom, 0x150, 1),
+            0x151: aot.translate(rom, 0x151, 2),
+            0x153: aot.translate(rom, 0x153, 1),
+        }
+        blocks[0x150].successor = 0x151
+        blocks[0x151].successor = 0x153
+        blocks[0x151].side_entry = True
+        heads = dict(aot.traces(blocks, 8, rom_aot=True))
+        self.assertEqual(set(heads), {0x150, 0x151})
+        for pc, count in ((0x150, 4), (0x151, 2)):
+            state = Machine(rom, runtime=True).state
+            state.update(GbPC=pc, GbBatch=0, GbSpan=0, GbB=0)
+            for op in heads[pc].actions:
+                op.run(state)
+            self.assertEqual(state["GbB"], count)
+            self.assertEqual(state["GbSpan"], count)
+            self.assertEqual(state["GbPC"], pc + count)
+
+    def test_exit_respects_dependencies(self):
+        # A comparison may depend on a register changed before the link,
+        # a mutable byte, or a flag needed to decide whether to link.
+        for source, change, guard in (
+            ("GbA", Store("GbA", 0), "GbBatch"),
+            (mem(0xC000), Store(mem(0xC000), 0), "GbBatch"),
+            ("GbA", Store("GbH", 0), "GbCarry"),
+        ):
+            flag = Branch(
+                Expr("=", source, 1), [Store("GbCarry", 1)], [Store("GbCarry", 0)]
+            )
+            test = Expr("AND", Expr("<", "GbBatch", 7), Expr("=", guard, 1))
+            link = Branch(test, [Store("GbCarry", 0)], [])
+            self.assertEqual(
+                aot.defer_exits([flag, change, link]), [flag, change, link]
+            )
+
+    def test_deferred_flags_and_exit_state(self):
+        # CP 3, CP 5. The second compare overwrites the flags unless
+        # the scan is full. The first comparison must survive a guard miss.
+        rom = cartridge(bytes.fromhex("fe 03 fe 05 76"))
+        blocks = {pc: aot.translate(rom, pc, 1) for pc in (0x150, 0x152)}
+        blocks[0x150].successor = 0x152
+        optimized = dict(aot.traces(blocks, 8, rom_aot=True))[0x150]
+        self.assertIsInstance(optimized.actions[-1], Branch)
+        miss = optimized.actions[-1].no
+        for tag in ("GbSpan", "GbFaultPC", "GbPC", "GbCarry"):
+            self.assertTrue(aot.writes(miss, tag), tag)
+        for batch in (6, 7):
+            for a in range(256):
+                state = dict(
+                    Machine(rom, runtime=True).state,
+                    GbPC=0x150,
+                    GbA=a,
+                    GbSpan=0,
+                    GbBatch=batch,
+                )
+                ref = state.copy()
+                for op in optimized.actions:
+                    op.run(state)
+                for _ in range(8 - batch):
+                    for op in runtime.step():
+                        op.run(ref)
+                for tag in ("GbPC", "GbNZ", "GbNH", "GbCarry", "GbTicks"):
+                    self.assertEqual(state[tag], ref[tag], (a, batch, tag))
+                self.assertEqual(state["GbSpan"], 8 - batch)
+                self.assertEqual(state["GbFaultPC"], ref["GbPC"] - 2)
 
     def test_maximum_chain_and_case_size(self):
         blocks = {pc: aot.Block(1, []) for pc in range(11)}

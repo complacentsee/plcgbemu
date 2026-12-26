@@ -216,18 +216,25 @@ def runtime_scan(schedule, blocks=None, image=None):
         yield "    IF GbHalted = 0 THEN"
         yield "        GbWrite := 0;"
         yield from aot.dispatch(
-            blocks, "        ", record_video, schedule.blocks_per_scan * engine.BATCH
+            blocks, "        ", record_video, schedule.blocks_per_scan * engine.BATCH,
+            rom_aot=image is not None,
         )
         yield "    END_IF;"
         yield "    IF GbSpan > 0 THEN"
         yield "        GbBatch := GbBatch + GbSpan;"
         # Ordinary work RAM has no I/O side effects or video records.
-        yield "        IF (GbWrite AND 57344) = 49152 THEN"
-        yield "            GbMem[GbWrite] := GbData;"
-        yield "        ELSIF GbWrite <> 0 THEN"
+        write_pad = "        "
+        if image:
+            yield "        IF GbWrite <> 0 THEN"
+            write_pad += "    "
+        yield f"{write_pad}IF (GbWrite AND 57344) = 49152 THEN"
+        yield f"{write_pad}    GbMem[GbWrite] := GbData;"
+        yield f"{write_pad}ELSE" if image else f"{write_pad}ELSIF GbWrite <> 0 THEN"
         for action in engine.write_bus():
-            yield from action.st("            ", record_video)
-        yield "        END_IF;"
+            yield from action.st(write_pad + "    ", record_video)
+        yield f"{write_pad}END_IF;"
+        if image:
+            yield "        END_IF;"
         yield "    ELSE"
         pad += "    "
     yield f"{pad}GbFaultPC := GbPC;"

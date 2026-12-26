@@ -265,7 +265,7 @@ class SpecializationTests(unittest.TestCase):
     def check_chained_execution(self, rom, schedule, rom_aot):
         blocks = aot.profile(rom, schedule, bytes(3), 16, rom_aot=rom_aot)
         capacity = schedule.blocks_per_scan * runtime.BATCH
-        heads = dict(aot.traces(blocks, capacity))
+        heads = dict(aot.traces(blocks, capacity, rom_aot=rom_aot))
         direct = Machine(rom, schedule, runtime=True, rom_aot=rom_aot)
         reference = Machine(rom, schedule, runtime=True)
         state = direct.state
@@ -277,12 +277,13 @@ class SpecializationTests(unittest.TestCase):
                 used = count % capacity
                 block = heads.get(state["GbPC"])
                 if block and not state["GbHalted"] and used + block.size <= capacity:
-                    state.update(GbSpan=block.size, GbBatch=used, GbWrite=0)
+                    state.update(GbSpan=0, GbBatch=used, GbWrite=0)
                     for action in block.actions:
                         action.run(state)
                     if state["GbWrite"]:
                         for action in runtime.write_bus():
                             action.run(state)
+                    self.assertGreaterEqual(state["GbSpan"], block.size)
                     self.assertLessEqual(used + state["GbSpan"], capacity)
                     count += state["GbSpan"]
                 else:

@@ -26,12 +26,13 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
     capacity = schedule.blocks_per_scan * runtime.BATCH
     needs_commit = {pc for pc, b in blocks.items() if aot.writes(b.actions, runtime.WRITE)}
     heads = set(blocks) - {b.successor for b in blocks.values()}
+    heads.update(pc for pc, block in blocks.items() if block.side_entry)
     translated = interpreted = dispatches = links = 0
-    entries = services = 0
+    entries = services = side_dispatches = 0
 
     def visit(state):
         nonlocal position, remaining, successor, entries, services, pending
-        nonlocal translated, interpreted, dispatches, links
+        nonlocal translated, interpreted, dispatches, links, side_dispatches
         if remaining:
             remaining -= 1
         else:
@@ -51,8 +52,12 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
                     links += 1
                 else:
                     dispatches += 1
+                    if block.side_entry:
+                        side_dispatches += 1
                 pending = pc in needs_commit
-                successor = block.successor
+                # A standalone copy ends after one section. Only the original
+                # copy inside a trace can continue through a second link.
+                successor = block.successor if linked or not block.side_entry else None
                 remaining = block.size - 1
             else:
                 if not rom_aot:
@@ -84,6 +89,8 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
     }
     if rom_aot:
         result.update(
+            side_entries=sum(b.side_entry for b in blocks.values()),
+            side_dispatches=side_dispatches,
             profiled_steps=translated,
             table_steps=entries,
             service_steps=services,

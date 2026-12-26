@@ -61,7 +61,7 @@ python3 -m tools.roundtrip --acd acd --runtime --rom-aot --hot-blocks 64 --rom b
 python3 -m tools.runtime_cost --rom-aot --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64
 ```
 
-Offline play and trace use the generated tables for all ROM instructions. Combining `--rom-aot` and `--hot-blocks` lets the compiler fit sections to scan boundaries and link up to eight of them, including guarded work RAM writes. See the [performance measurements](docs/validation.md#rom-dispatch-and-scan-boundaries). Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
+Offline play and trace use the generated tables for all ROM instructions. Combining `--rom-aot` and `--hot-blocks` lets the compiler fit sections to scan boundaries and link up to eight of them, including guarded work RAM writes. The compiler also keeps frequently used jumps into the middle of a chain available as direct entries. This trades additional ST code for fewer lookups. See the [performance measurements](docs/validation.md#direct-entry-into-chains). Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
 
 ## Try Orbit
 

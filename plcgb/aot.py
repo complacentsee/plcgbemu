@@ -9,7 +9,7 @@ from . import runtime as rt
 from .compiler import PAIRS, PC, A, extended, pair, set_pair
 from .ir import Branch, Expr, Store, mem
 from .model import Machine
-from .optimize import forward, prune
+from .optimize import forward, prune, reads
 
 
 @dataclass
@@ -17,6 +17,7 @@ class Block:
     size: int
     actions: list
     successor: int | None = None
+    side_entry: bool = False
 
 
 def writes(actions, tag):
@@ -166,6 +167,18 @@ def profile(rom, schedule, buttons, budget, *, rom_aot=False):
     )
     blocks = {pc: candidates[pc] for pc in ranked[:budget]}
     link(blocks, counts, edges, capacity, rom_aot=rom_aot)
+    if rom_aot:
+        # Keep a single section available for common jumps into a chain.
+        # Never duplicate the rest of the chain or grow the set of PCs.
+        scores = {}
+        for src, block in blocks.items():
+            dst = block.successor
+            if dst is not None and blocks[dst].size > 1:
+                other = counts[dst] - edges[src, dst]
+                if other >= 2:
+                    scores[dst] = other * blocks[dst].size
+        for pc in sorted(scores, key=scores.get, reverse=True)[:len(blocks) // 8]:
+            blocks[pc].side_entry = True
     return blocks
 
 
@@ -175,7 +188,7 @@ def work_ram(state):
 
 
 def link(blocks, counts, edges, capacity, *, rom_aot=False):
-    """Join hot paths, keeping one copy of each body and limiting nesting."""
+    """Join hot paths, limiting nesting and charging each section once."""
     paths = {pc: [pc] for pc in blocks}
     for (src, dst), hits in edges.most_common():
         if src not in paths or dst not in paths:
@@ -189,7 +202,7 @@ def link(blocks, counts, edges, capacity, *, rom_aot=False):
             or sum(blocks[pc].size for pc in left + right) > capacity
         ):
             continue
-        # Side entries use the interpreter. Only absorb a section when
+        # Side entries can be expensive. Only absorb a section when
         # almost all entries come from this edge and it is usually taken.
         if hits < 2 or hits * 10 < 9 * counts[dst] or hits * 2 < counts[src]:
             continue
@@ -207,11 +220,72 @@ def link(blocks, counts, edges, capacity, *, rom_aot=False):
 WORK_ADDRESS = Expr("AND", rt.WRITE, 0xDFFF)
 
 
-def traces(blocks, capacity):
+def touches(op):
+    """Scalar dependencies on either path, including indirect addresses."""
+    if isinstance(op, Store):
+        return reads(op.target) | reads(op.source)
+    if isinstance(op, Branch):
+        return reads(op.cond).union(*(touches(a) for a in op.yes + op.no))
+    return reads(op.page) | {"GbAddr", "GbTmp", "GbOffset"}
+
+
+def exit_target(op):
+    """Only move literal assignments and register-only flag computations."""
+    if isinstance(op, Store) and isinstance(op.source, int):
+        return op.target if isinstance(op.target, str) else None
+    if isinstance(op, Branch) and len(op.yes) == len(op.no) == 1:
+        left, right = op.yes[0], op.no[0]
+        if isinstance(left, Store) and isinstance(right, Store):
+            tag = exit_target(left)
+            if (
+                tag in ("GbCarry", "GbNH")
+                and exit_target(right) == tag
+                and register_only(op.cond)
+            ):
+                return tag
+    return None
+
+
+def register_only(expr):
+    if not isinstance(expr, Expr):
+        return True
+    return (
+        expr.op not in ("[]", "rom", "table")
+        and register_only(expr.left)
+        and register_only(expr.right)
+    )
+
+
+def defer_exits(actions):
+    """Compute state killed by the next section only when the link fails."""
+    if not actions or not isinstance(actions[-1], Branch):
+        return actions
+    link = actions[-1]
+    if link.no or "GbBatch" not in reads(link.cond):
+        return actions
+    # prune records which incoming values are overwritten before any read
+    # on every path through the successor, including all of its early exits.
+    dead = set()
+    more = prune(defer_exits(link.yes), dead, keep_nh=False)
+    later = reads(link.cond)
+    keep, exit_only = [], []
+    for op in reversed(actions[:-1]):
+        tags = touches(op)
+        if exit_target(op) in dead and tags.isdisjoint(later):
+            exit_only.append(op)
+        else:
+            keep.append(op)
+            later.update(tags)
+    return [*reversed(keep), Branch(link.cond, more, exit_only[::-1])]
+
+
+def traces(blocks, capacity, *, rom_aot=False):
     """Lower guarded links to the same IR as the individual instructions."""
     linked = {block.successor for block in blocks.values()}
     for pc, first in blocks.items():
         if pc in linked:
+            if first.side_entry:
+                yield pc, Block(first.size, [Store("GbSpan", first.size), *first.actions])
             continue
         actions = list(first.actions)
         body = actions
@@ -236,10 +310,13 @@ def traces(blocks, capacity):
             more.extend([Store("GbSpan", span), *block.actions])
             body.append(Branch(guard, more, []))
             body = more
-        yield pc, Block(first.size, forward(actions, {}))
+        actions = [Store("GbSpan", first.size), *forward(actions, {})]
+        if rom_aot:
+            actions = defer_exits(actions)
+        yield pc, Block(first.size, actions)
 
 
-def dispatch(blocks, pad, record, capacity):
+def dispatch(blocks, pad, record, capacity, *, rom_aot=False):
     """Bound the miss cost for a sparse set of PCs without a 32K lookup table."""
 
     def tree(entries, indent):
@@ -258,11 +335,10 @@ def dispatch(blocks, pad, record, capacity):
             if block.size > 1:
                 yield f"{body}IF GbBatch <= {capacity - block.size} THEN"
                 body += "    "
-            yield f"{body}GbSpan := {block.size};"
             for action in block.actions:
                 yield from action.st(body, record)
             if block.size > 1:
                 yield f"{indent}        END_IF;"
         yield f"{indent}END_CASE;"
 
-    yield from tree(sorted(traces(blocks, capacity)), pad)
+    yield from tree(sorted(traces(blocks, capacity, rom_aot=rom_aot)), pad)

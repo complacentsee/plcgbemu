@@ -119,6 +119,26 @@ On updates 620–719, the revised build executed the same 115,412 guest instruct
 
 The revised project passed ACD round trip and Studio export checks. Both the 725- and 1,600-update replays matched the reference, with zero major or minor faults. Fresh startup and reset each matched all 65,536 guest bytes over CIP. Offline checks covered all ROM entry offsets in four randomized states and compared profiled execution and dispatch counts for Orbit, Orbit Tall and Frost at one and 16 blocks per scan. Run `python3 -m unittest tests.test_romperf tests.test_aot tests.test_romcode` for the public regression tests.
 
+### Direct entry into chains
+
+The ROM build now provides standalone copies of frequently revisited sections inside chains. It also delays assignments until a link fails when the successor would overwrite them, and skips the address test on the hot path when there is no pending write. The default build produced the same L5X byte for byte.
+
+On the private cartridge with 384 selected sections, the compiler added 46 direct entries. The held-out 100 updates used them 629 times. Table lookups fell from 3,659 to 2,203 and total ROM dispatches from 16,756 to 15,631 for the same 115,412 guest instructions. On the full 1,600-update replay, lookups fell from 60,336 to 48,139. The tables still occupied 82,096 bytes. Compiled ST grew from 15,347 to 17,269 instructions. Controller memory usage needs a separate measurement.
+
+With the same new entries and inputs, enabling deferred assignments saved 63,506 scalar writes in the offline model over those 100 updates. These included 24,154 writes each to the span and fault PC, 8,980 to the guest PC and 3,830 to carry and subtract/half-carry state. These counts describe the generated operations before Studio compilation.
+
+Each build ran three times on a paced L61 emulator, rotating the order and restoring a fresh checkpoint each time. Values below are medians of per-run controller timing statistics. Gameplay covers updates 560–719 and the held-out set covers 620–719.
+
+| Build | Gameplay median | Gameplay p95 | Held-out median |
+| --- | ---: | ---: | ---: |
+| Default hot blocks (`04c07d5`) | 4.273 ms | 7.947 ms | 4.189 ms |
+| Previous ROM build (`cc0b78b`) | 4.170 ms | 7.993 ms | 4.108 ms |
+| Direct entries and deferred assignments | 3.880 ms | 8.527 ms | 3.771 ms |
+
+Against the previous ROM build the gameplay median fell 7.0% and the held-out median fell 8.2%. Comparing the median time at each individual gameplay update, 137 of 160 updates ran faster. The gameplay p95 rose 6.7%. The new run medians ranged from 3.814 to 4.146 ms, so the aggregate improvement should be treated as an emulator estimate. The ROM path remains opt-in pending physical timing and memory measurements.
+
+The ACD round trip and Studio 20.01 export passed. The 725- and 1,600-update replays matched without controller faults. Full guest memory matched over CIP after startup and reset. Offline testing compared all 211 entry points with and without deferred assignments in 128 states each. Orbit, Orbit Tall and Frost also matched at one and 16 blocks per scan. The public tests include a scan boundary inside a loop, every accumulator value across two comparisons and guards with live flag or memory dependencies.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

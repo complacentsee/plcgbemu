@@ -39,7 +39,7 @@ python3 -m plcgb play --runtime --clocked --skip-idle --rom-aot --rom /path/to/c
 python3 -m plcgb build --runtime --clocked --skip-idle --rom-aot --buffered --rom /path/to/cartridge.gb
 ```
 
-The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command.
+The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command. A [physical L61/B replay](docs/validation.md#dedicated-physical-l61b-201279) sustained 1.15 completed updates/s over CIP on a 64 KiB cartridge, with 1.09 visible screen changes/s.
 
 For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
 

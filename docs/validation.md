@@ -37,7 +37,7 @@ python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --profile profi
 
 ## Clocked four-bank replay
 
-A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. With timer-aware batching the controller reported 260,303 of 524,288 user-memory DINTs in use and 263,985 free. The physical controller was untouched.
+A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. With timer-aware batching the controller reported 260,303 of 524,288 user-memory DINTs in use and 263,985 free. That early test used only the emulator. See the [later physical measurements](#dedicated-physical-l61b-201279).
 
 The input sequence starts with update zero at reset. Press Start on updates 24–27. Hold Right from update 84 and add A when the update is at least 114 and its remainder modulo 42 is less than 15. All other inputs are released. Both builds matched their models on all 160 CIP responses, including command, PC, block count, scan count, display data and all 432 raster words. Both runs reported zero controller faults. One cold boot of the second image timed out before the first request. A fresh copy of the same checkpoint booted successfully.
 
@@ -72,6 +72,76 @@ To reproduce the 320-update offline timing and state check with a compatible loc
 keys=$(python3 -c 'print(bytes(128 if 24 <= i < 28 else 17 if i >= 114 and i % 42 < 15 else 1 if i >= 84 else 0 for i in range(1, 320)).hex())')
 python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --buttons "$keys"
 ```
+
+### Timer-aware HALT, instruction retirement and sprite coverage
+
+These measurements use the same private image, input schedule and buffered clocked ROM-AOT build as the four-bank replay above, with `--skip-idle` and the live L61 profile. The changes use the current bus, timer, LCD and interrupt state. They require no game identifier, PC list, training or change to cartridge bytes. The four-dot scheduler remains available without `--skip-idle`.
+
+On movement updates 84–159 the model dispatched 282,757 slots, down from 335,010 at `aec8712`. Of those, 8,066 started in HALT, down from 60,319. Excluding the 74 wake-ups with pending interrupts leaves 7,992 quiet HALT dispatches. The two schedulers executed the same guest work. The total scan count fell from 2,657 to 2,253. For updates 84–319 it fell from 6,304 to 4,782. This longer interval includes stationary scenes and is unsuitable as a measure of sustained movement.
+
+A private diagnostic counted executed shared-IR statements, including branches, in the same 76 updates. These are a proxy for work. They do not measure elapsed time or CP12 cycles.
+
+| Cumulative change | Executed statements | Static ST instructions from acd_go |
+|---|---:|---:|
+| Baseline | 23,591,130 | 3,724 |
+| Direct instruction retirement and input sampling | 19,431,024 | — |
+| Conservative sprite coverage | 18,527,392 | 3,959 |
+| Count divider edges during uninterrupted HALT | 15,210,712 | 3,972 |
+
+The sprite search had no intersecting objects on 9,479 of 10,944 lines. Caching a complete search by unchanged OAM would have reused only 432 lines. The new mask rules out groups of empty lines and keeps the original ordered search for all possible hits. It also works for small unbanked games. In a separate snake-game-gameboy sample 10,336 of 10,944 lines had no intersections.
+
+A separate offline experiment trained up to 128 register-only blocks on updates 0–115. It keyed the candidate code by physical ROM address, terminated at branch and bank boundaries and checked for observable clock events. On held-out updates 116–319 the four-bank replay used 9.96% fewer dispatches but only 1.78% fewer executed statements after guard and lookup costs. On seven homebrews, measuring updates 116–219, the reduction in statements ranged from 0.07% to 6.90%. The experiment did not establish a controller speedup and remains outside the shipped runtime. An alias that maps physical bank zero into the upper window would also need to distinguish the two logical PCs before enabling this optimization generally.
+
+A separate trial folded a taken conditional branch’s last bus-free cycle into retirement when the display and timer allowed it. That removed another 16,313 dispatches on the movement replay but saved only 1.7% of executed statements. It remains an offline experiment.
+
+The same statement-count diagnostic on updates 84–159 of seven homebrew input sequences from `tools.homebrew.sequence` showed reductions of 8.1% for gb-pong, 21.5% for DMG-Snake, 15.2% for gb-tictactoe, 17.4% for gameboy-helicopter, 19.1% for GB-BUGS, 22.7% for snake-game-gameboy and 11.6% for pocket-patrick. Tag references increased by 2.8% on gb-pong and fell on the other six. These inputs and the 32 KiB replay used the same scan counts as the baseline. The controller timings below cover only the four-bank cartridge.
+
+#### Validation and timing method
+
+The clocked byte and ROM-AOT models matched the four-dot reference on elapsed guest dots, CPU and device state, memory and raster throughout the 320-update replay. The screen comparison to PyBoy remained at 302 of 319 using the previous snapshot. The 17 existing differences remain. Seven 600-update homebrew replays, the separate 733-update 32 KiB replay, 66 selected Mooneye cases and DMG Acid2 passed. The 32 KiB replay still took 8,008 scans. Studio 20.01 exported the generated ACD unchanged. The acd_go reference check reported zero dangling references. Mint still reported 15 unmeasured and 7 unresolved entries.
+
+Every measured command had to echo the next sequence number and match the input, PC, blocks, scans, display bytes and all 432 raster words. Elapsed bridge time runs from sending input until the client returns the complete response. This includes transport, polling and display reads. Offline reference execution and comparison sit outside this interval. Rate is completed updates divided by the sum of bridge intervals. A repeated poll never counts as an update. The updates column counts completed guest frames. The changes column counts only screens different from the previous completed frame, including the comparison with update 83. There were 73 distinct screen hashes among the 76 movement updates. The client uses 500-byte connected messaging and alternating display pages. Values in the time, scan and request columns are medians.
+
+To reproduce the project with a compatible local image, use the same cartridge for the build and bridge. Keep the output private.
+
+```sh
+python3 -m plcgb build --out build/mbc1-l61 --profile profiles/l61-v20-live.json \
+  --runtime --clocked --skip-idle --rom-aot --buffered --rom /path/to/cartridge.gb
+```
+
+After loading the matching project on a dedicated test controller, use the Go bridge in `-stream -mbc1 -buffered -clocked` mode. Send the 65,536 cartridge bytes once, then send each key mask from the sequence above as a decimal line. On a fresh project the initial response is update zero. When reconnecting, consume the existing snapshot first and send `-1` for a reset. Wait for and verify each response before sending the next key.
+
+#### Paced emulated L61/B 20.12.79
+
+The 76-input rows cover 84–159 and the 236-input rows cover 84–319. A long run subset and the corresponding long run refer to the same session. Tests used disposable instances restored from the validated downloads. The original baseline repeat above measured 3.40 updates/s.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline, heavy load | 76 | 33.5 | 355.85 | 457.01 | 383.67 | 36 | 2.603 | 2.466 |
+| Optimized, heavy load | 76 | 28 | 261.69 | 361.88 | 294.80 | 32 | 3.331 | 3.156 |
+| Optimized, long run subset | 76 | 28 | 247.29 | 375.45 | 271.51 | 31 | 3.463 | 3.281 |
+| Optimized, long run | 236 | 25 | 189.98 | 376.69 | 218.19 | 28 | 4.753 | 3.464 |
+| Optimized A | 76 | 28 | 176.84 | 252.97 | 203.86 | 28 | 4.695 | 4.448 |
+| Flat table A | 76 | 28 | 202.94 | 346.52 | 227.90 | 29.5 | 3.979 | 3.770 |
+| Flat table B | 76 | 28 | 184.74 | 322.14 | 207.21 | 27 | 4.373 | 4.143 |
+| Optimized B | 76 | 28 | 234.19 | 410.43 | 265.15 | 30 | 3.517 | 3.331 |
+| Baseline repeat | 76 | 33.5 | 333.57 | 545.24 | 363.37 | 34.5 | 2.601 | 2.464 |
+
+The one-minute Mac load average fell from 53 to 23 during the first completed baseline and from 144 to 55 during the first optimized run. The longer optimized session started at 23 and ended at 19. For the four-run comparison of packed and flat tables the one-minute load was 11–14 at the endpoints, followed by 13–18 for the baseline repeat. Even under these conditions the two identical packed runs differed by over 1 update/s. A separate earlier baseline attempt reported a major fault after 95 completed updates, and one optimized instance asserted during startup. Both occurred under unusually heavy host load. The cause is uncertain. Neither incomplete attempt contributes timings. The completed measured sessions reported no controller faults.
+
+The optimized project used 265,572 of 524,288 emulated user-memory DINTs, up from 259,909. A second experiment replaced the packed index and shared plans with a single descriptor per physical ROM address. This reduced acd_go's ST count from 3,972 to 3,964 and the model's executed statements from 15,210,712 to 14,673,900. It required 292,708 DINTs. The paired timings did not justify replacing the packed layout. The flat table gained about 3.6% in pooled throughput (4.17 vs 4.02 updates/s), less than the run-to-run variation, for 27,136 extra DINTs. Both variants completed identical guest work. The experiment stayed local.
+
+#### Dedicated physical L61/B 20.12.79
+
+The same optimized ACD ran on the lab controller with the 50% system time slice. Its online export matched the routines, layout, tables and cartridge. Both runs started from reset. The longer session includes the movement repeat. No physical baseline for this cartridge was measured.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 28 | 744.14 | 1009.91 | 828.09 | 51 | 1.149 | 1.088 |
+| Movement repeat | 76 | 28 | 740.58 | 1008.93 | 835.96 | 52 | 1.150 | 1.090 |
+| Long run | 236 | 25 | 645.35 | 988.57 | 724.12 | 45.5 | 1.627 | 1.186 |
+
+The Mac one-minute load average was 12–14 at the start, reset and finish. The two movement samples took 66.16 and 66.06 seconds over the bridge, with 3,973 and 4,039 requests. Each contained 72 changed screens. The controller reported 264,410 of 524,288 user-memory DINTs in use and 259,878 free. Both complete runs reported zero major or minor faults. Movement throughput is well short of 10 updates/s. The median controller interval alone is over seven times the 100 ms budget. Transport improvements alone cannot close that gap. The late part of the longer replay has many unchanged screens, including a static final stretch.
 
 ## Runtime divider regression
 

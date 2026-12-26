@@ -58,6 +58,8 @@ class Machine:
             self.state.update(dict.fromkeys(engine.TAGS, 0))
             if clocked:
                 self.state.update(dict.fromkeys(cycle.TAGS, 0))
+                if skip_idle:
+                    self.state.update(cycle.coverage_tables(), GbSampleKeys=-1, GbCover=-1)
                 self.state.update(cycle.tables(rom, rom_aot), GbRaster=[0] * 432)
                 from .cycle_eval import compile_step
 

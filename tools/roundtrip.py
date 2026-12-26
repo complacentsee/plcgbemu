@@ -57,7 +57,10 @@ def validate(source, exported, rom, report):
         bytes.fromhex(raw.text) == b"".join(b.to_bytes(4, "little") for b in expected),
         "cartridge bytes changed",
     )
-    for name in ("GbEntry", "GbPlan", "GbTiming", "GbUnused", "GbStackOps", "GbTileBits"):
+    for name in (
+        "GbEntry", "GbPlan", "GbTiming", "GbUnused", "GbStackOps", "GbTileBits",
+        "GbCoverY", "GbCoverLine",
+    ):
         tag = source.find(f'.//Tag[@Name="{name}"]')
         if tag is not None:
             words = [int(x.get("Value")) for x in tag.iter("Element")]

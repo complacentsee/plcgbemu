@@ -260,6 +260,34 @@ def scan_object(addr):
     ]
 
 
+def coverage_tables():
+    # Five scanlines per bit keep the 144-line mask in a positive DINT.
+    # Each Y conservatively covers both sprite heights. Horizontal movement,
+    # size changes and scrolling therefore need no invalidation.
+    lines = [1 << (y // 5) for y in range(144)]
+    masks = [sum(set(lines[max(0, y - 16) : y])) for y in range(256)]
+    return {"GbCoverY": masks, "GbCoverLine": lines}
+
+
+def rebuild_coverage():
+    # -1 means every line must still be searched. Rebuild at most once
+    # per line, never from an in-progress DMA. Avoid nested ST subscripts.
+    addr, y = "GbOamAddr", "GbOamEnd"
+    rebuild = [
+        S("GbCover", 0),
+        S(addr, 0xFE00),
+        While(
+            E("<", addr, 0xFEA0),
+            [
+                S(y, mem(addr)),
+                S("GbCover", either("GbCover", E("table", y, "GbCoverY"))),
+                inc(addr, 4),
+            ],
+        ),
+    ]
+    return Branch(both(eq("GbCover", -1), eq("GbDma", 0)), rebuild, [])
+
+
 def scan_objects(stride=4):
     # Mode 2 inspects two OAM entries per M-cycle. The first tick always
     # runs alone so that the LCD coincidence and window checks stay timed.
@@ -283,7 +311,28 @@ def scan_objects(stride=4):
         Branch(E(">", end, 0xFEA0), [S(end, 0xFEA0)], []),
         While(both(E("<", addr, end), space), [*scan_object(addr), inc(addr, 4)]),
     ]
-    return [reset, Branch(enabled, search, [])]
+    # A clear bit proves all Y tests would fail. Preserve the final Y
+    # scratch latch as well when this dispatch visited at least one entry.
+    possible = ne(both("GbCover", E("table", LINE, "GbCoverLine")), 0)
+    last = E("+", 0xFE00 - 8, E("*", DOT, 2))
+    empty = [
+        Branch(
+            E("<", DOT, 84),
+            [S("GbObjY", E("-", E("+", LINE, 16), mem(E("+", last, 4))))],
+            [Branch(E(">", stride, 4), [S("GbObjY", E("-", E("+", LINE, 16), mem(0xFE9C)))], [])],
+        )
+    ]
+    return [
+        reset,
+        Branch(
+            enabled,
+            [
+                Branch(eq(DOT, 4), [rebuild_coverage()], []),
+                Branch(possible, search, empty),
+            ],
+            [],
+        ),
+    ]
 
 
 def lcd_clock(stride=4):
@@ -421,7 +470,11 @@ def lcd_store():
     ]
 
 
-def write_bus(banked=False):
+def write_bus(banked=False, *, coverage=False):
+    store = [S(mem(WRITE), DATA)]
+    if coverage:
+        y_byte = both(rt.within(WRITE, 0xFE00, 0xFEA0), eq(mask(WRITE, 3), 0))
+        store.append(Branch(y_byte, [S("GbCover", -1)], []))
     regular = either(
         rt.within(WRITE, 0x8000, 0xA000),
         either(rt.within(WRITE, 0xC000, 0xFEA0), E(">", WRITE, 0xFEFF)),
@@ -450,7 +503,7 @@ def write_bus(banked=False):
                     ],
                     [],
                 ),
-                Branch(locked(WRITE, True), [], [S(mem(WRITE), DATA)]),
+                Branch(locked(WRITE, True), [], store),
                 Branch(rt.within(WRITE, 0xFF40, 0xFF46), stat_edge(), []),
             ],
             select_rom()
@@ -476,7 +529,7 @@ def write_bus(banked=False):
     ]
 
 
-def dma_clock(banked=False):
+def dma_clock(banked=False, *, coverage=False):
     source = E("+", "GbOrigin", E("-", 159, "GbDma"))
     target = mem(E("-", 0xFE9F, "GbDma"))
     # One startup cycle followed by 160 byte transfers.
@@ -484,6 +537,7 @@ def dma_clock(banked=False):
         Branch(
             ne("GbDma", 0),
             [
+                *([S("GbCover", -1)] if coverage else []),
                 inc("GbDma", -1),
                 Branch(E("<", "GbDma", 161), [bit("GbDmaBusy", ne("GbDma", 0))], []),
                 Branch(
@@ -746,6 +800,38 @@ def retire(port):
     ]
 
 
+def halted_row():
+    """Count the falling edges of the selected DIV bit over one whole row.
+
+    No CPU bus access occurs while halted. Stop before any TIMA overflow
+    or possible STAT interrupt, even when that interrupt is masked by IE.
+    """
+    bit = "GbTimerBit"
+    period = E("*", bit, 2)
+    # Round down explicitly before division. Logix can round a DINT
+    # quotient to nearest, and DIV may wrap during this row.
+    phase = mask(DIV, E("-", period, 1))
+    whole = mask(E("+", phase, 456), E("-", 65536, period))
+    timed = [
+        S("GbEdges", E("/", whole, period)),
+        Branch(
+            E("<", E("+", TIMA, "GbEdges"), 256),
+            [
+                inc(TIMA, "GbEdges"),
+                S("GbClockHigh", mask(E("+", DIV, 456), bit)),
+                S("GbStride", 456),
+            ],
+            [],
+        ),
+    ]
+    safe = both(eq(mask(STAT, 56), 0), either(eq(mask(STAT, 64), 0), ne(E("+", LINE, 1), LYC)))
+    return Branch(
+        both(safe, both(eq(MODE, 0), eq("GbLate", 0))),
+        [Branch(eq(bit, 0), [S("GbStride", 456)], timed)],
+        [],
+    )
+
+
 def idle_stride(banked=False):
     """Cross one visible row only when the guest cannot observe its interior.
 
@@ -754,8 +840,8 @@ def idle_stride(banked=False):
     takes 16 or 17 complete trips (448 or 476 dots), keeping its exact phase.
     Stop in HBlank at the latest on line 143, before the VBlank interrupt.
     """
-    quiet = both(eq(mask(STAT, 120), 0), eq(PENDING, 0))
-    devices = either(either("GbTimerBit", "GbReload"), either("GbDma", "GbSerial"))
+    quiet = both(eq(mask(STAT, 120), 0), eq("GbTimerBit", 0))
+    devices = either("GbReload", either("GbDma", "GbSerial"))
     ready = either(either(WAIT, STALL), either("GbBug", "GbEnable"))
     # LDH A,(high RAM) / AND A / JR Z back to the load. Require the
     # fixed point of the loop, including all flags and the stable RAM byte.
@@ -780,8 +866,8 @@ def idle_stride(banked=False):
         [Branch(both(flags, poll), check_byte, [])],
         [],
     )
-    choose = Branch(eq("GbHalted", 1), [S("GbStride", 456)], [check_loop])
-    safe = Branch(both(eq(either(ready, devices), 0), quiet), [choose], [])
+    choose = Branch(eq("GbHalted", 1), [halted_row()], [Branch(quiet, [check_loop], [])])
+    safe = Branch(both(eq(either(ready, devices), 0), eq(PENDING, 0)), [choose], [])
     return [
         S("GbStride", 4),
         Branch(both(E(">", DOT, 379), E("<", LINE, 143)), [safe], []),
@@ -911,41 +997,110 @@ def instruction_stride():
     return [Branch(eq(busy, 0), [choose], [])]
 
 
+def direct_instruction(rom_aot, banked):
+    """Prefetch only when sampling the first timer tick cannot affect decoding.
+
+    If an instruction straddles an event, WAIT is now nonzero and the
+    ordinary path uses the already decoded instruction. The first timer
+    tick still runs before any visible effect of the instruction.
+    """
+    busy = either(either(WAIT, STALL), either("GbHalted", "GbLate"))
+    devices = either("GbReload", either("GbDma", "GbSerial"))
+    # Fetch reads up to three bytes. Stay below the I/O page, including
+    # its DIV, TIMA and IF latches, and respect pending interrupt entry.
+    ready = both(eq(either(busy, devices), 0), E("<", PC, 0xFEFE))
+    can_fetch = both(ready, either(eq("GbIME", 0), eq(PENDING, 0)))
+    end = E("+", DOT, WAIT)
+    # Outside sprite search, no LCD work is visible until the next mode
+    # change, LY reset or scanline boundary. Leave those ticks to lcd_clock.
+    stable = both(ne(mask(LCD, 128), 0), both(E(">", DOT, 83), E("<", end, 456)))
+    stable = both(stable, either(ne(MODE, 3), E("<", end, "GbBlank")))
+    timer = either(eq("GbTimerBit", 0), E("<", WAIT, timer_limit()))
+    simple = both(eq("GbStack", 0), ne(OP, 8))
+    finish = [
+        S("GbStride", WAIT),
+        S(DIV, mask(E("+", DIV, WAIT), 65535)),
+        S(mem(0xFF04), high(DIV)),
+        inc(DOT, WAIT),
+        inc("GbFrameDots", WAIT),
+        S(WAIT, 0),
+        S("GbRetire", 1),
+    ]
+    return Branch(
+        can_fetch,
+        [
+            *fetch(rom_aot, banked),
+            Branch(both(simple, both(stable, timer)), finish, []),
+        ],
+        [],
+    )
+
+
+def bus_cycle(port, complete):
+    return Branch(
+        ne(STALL, 0),
+        enter_irq(),
+        [
+            Branch(
+                ne(WAIT, 0),
+                [
+                    Branch(ne("GbStack", 0), stack_bus(port), []),
+                    Branch(both(eq(OP, 8), eq(WAIT, 8)), rt.access(WORD, mask(SP)), []),
+                    inc(WAIT, -4),
+                    Branch(eq(WAIT, 0), complete, []),
+                ],
+                [],
+            )
+        ],
+    )
+
+
 @lru_cache(maxsize=8)
 def step(rom_aot=False, skip_idle=False, banked=False):
     port = bank_port if banked else read_port
     # Sample the divider before checking IF. DMA and LCD changes then
     # precede this cycle's data access. WAIT survives a VBlank yield.
-    prelude = [
+    sample = [
         *bus(0xFF00, dest="GbJoy"),
         Branch(ne(mask(both("GbLines", E("XOR", "GbJoy", 15)), 15), 0), [request(16)], []),
         S("GbLines", "GbJoy"),
-        S(WRITE, 0),
     ]
-    tick = [
+    start = [
         *timer_clock(),
         Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot, banked), []),
-        *(instruction_stride() if skip_idle else []),
-        *lcd_clock("GbStride" if skip_idle else 4),
-        *dma_clock(banked),
-        Branch(
-            ne(STALL, 0),
-            enter_irq(),
-            [
-                Branch(
-                    ne(WAIT, 0),
-                    [
-                        Branch(ne("GbStack", 0), stack_bus(port), []),
-                        Branch(both(eq(OP, 8), eq(WAIT, 8)), rt.access(WORD, mask(SP)), []),
-                        inc(WAIT, -4),
-                        Branch(eq(WAIT, 0), retire(port), []),
-                    ],
-                    [],
-                )
-            ],
-        ),
-        Branch(ne(WRITE, 0), write_bus(banked), []),
     ]
-    if skip_idle:
-        return [*prelude, *idle_stride(banked), Branch(eq("GbStride", 4), tick, idle_row())]
-    return prelude + tick
+    commit = Branch(ne(WRITE, 0), write_bus(banked, coverage=skip_idle), [])
+    if not skip_idle:
+        return [
+            *sample,
+            S(WRITE, 0),
+            *start,
+            *lcd_clock(),
+            *dma_clock(banked),
+            bus_cycle(port, retire(port)),
+            commit,
+        ]
+
+    # The physical joypad lines can change only when the host input or the
+    # selected row changes. Preserve falling-edge IRQ timing on the next slot.
+    changed = either(ne("GbKeys", "GbSampleKeys"), ne(mask("GbJoy", 48), mem(0xFF00)))
+    slow = [
+        *start,
+        *instruction_stride(),
+        *lcd_clock("GbStride"),
+        *dma_clock(banked, coverage=True),
+        bus_cycle(port, [S("GbRetire", 1)]),
+    ]
+    tick = [
+        S("GbRetire", 0),
+        direct_instruction(rom_aot, banked),
+        Branch(eq("GbRetire", 0), slow, []),
+        Branch(ne("GbRetire", 0), retire(port), []),
+        commit,
+    ]
+    return [
+        Branch(changed, [*sample, S("GbSampleKeys", "GbKeys")], []),
+        S(WRITE, 0),
+        *idle_stride(banked),
+        Branch(eq("GbStride", 4), tick, idle_row()),
+    ]

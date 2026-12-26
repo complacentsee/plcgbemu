@@ -359,6 +359,114 @@ class ClockTests(unittest.TestCase):
                 "76", min(bit - 4, 56), steps=50, GbHalted=1, GbPhase=0, GbTimerBit=bit
             )
 
+    def test_halt_row_counts_falling_edges_and_stops_for_wakeups(self):
+        for bit in (8, 32, 128, 512):
+            for phase in (0, bit - 4, 2 * bit - 4, 65532):
+                for tima, lyc, stat in ((22, 37, 64), (255, 37, 64), (22, 33, 64), (22, 37, 8)):
+                    full, quick = machine(), machine(skip_idle=True)
+                    for m in (full, quick):
+                        m.state.update(
+                            GbLine=32, GbDot=380, GbMode=0, GbHalted=1,
+                            GbTimerBit=bit, GbPhase=phase, GbClockHigh=phase & bit,
+                        )
+                        m.mem[0xFF44:0xFF46] = bytes((32, lyc))
+                        m.mem[0xFF41] = 128 | stat
+                        m.mem[0xFF05] = tima
+                    advance(quick, 1)
+                    stride = quick.state["GbStride"]
+                    falls = (phase + 456) // (bit * 2) - phase // (bit * 2)
+                    self.assertEqual(stride == 456, lyc != 33 and stat == 64 and tima + falls < 256)
+                    advance(full, stride // 4)
+                    idle_cost.check_boundary(full, quick, phase)
+
+    def test_coverage_is_conservative_for_both_sprite_sizes(self):
+        tables = cycle.coverage_tables()
+        self.assertEqual(tables["GbCoverY"][0], 0)
+        self.assertEqual(tables["GbCoverY"][160:], [0] * 96)
+        for y, mask in enumerate(tables["GbCoverY"]):
+            self.assertLess(mask, 2**31)
+            for line, bit in enumerate(tables["GbCoverLine"]):
+                if 0 <= line + 16 - y < 16:
+                    self.assertTrue(mask & bit, (y, line))
+
+    def test_oam_coverage_tracks_writes_and_dma(self):
+        m = machine(skip_idle=True)
+        m.mem[0xFF40] = 0x97
+        s = m.state
+
+        def scan():
+            s.update(GbLine=32, GbDot=0, GbMode=2, GbHalted=1)
+            advance(m, 2)
+            return s["GbSprites"]
+
+        def store(addr, value):
+            s.update(GbWrite=addr, GbData=value)
+            for action in cycle.write_bus(coverage=True):
+                action.run(s)
+
+        self.assertEqual(scan(), 0)
+        store(0xFE00, 48)  # mode 3 rejects this write
+        self.assertEqual(s["GbCover"], 0)
+        s.update(GbMode=0, GbDot=320)
+        store(0xFE01, 32)
+        self.assertEqual(s["GbCover"], 0)
+        store(0xFE00, 33)
+        self.assertEqual(s["GbCover"], -1)
+        self.assertEqual(scan(), 1)
+        m.mem[0xC09C] = 48
+        m.mem[0xFF46] = 0xC0
+        s.update(GbDma=162)
+        for i in range(162):
+            for action in cycle.dma_clock(coverage=True):
+                action.run(s)
+            self.assertEqual(s["GbCover"], -1, i)
+            if s["GbDma"]:
+                cycle.rebuild_coverage().run(s)
+                self.assertEqual(s["GbCover"], -1)
+        self.assertEqual(m.mem[0xFE00], 0)
+        self.assertEqual(scan(), 1)
+        self.assertNotEqual(s["GbCover"], -1)
+
+    def test_prefetch_cannot_observe_a_stale_divider_or_bypass_irq_entry(self):
+        for linked in (False, True):
+            for irq in (False, True):
+                full, quick = (machine(linked=linked, skip_idle=q) for q in (False, True))
+                for m in (full, quick):
+                    m.state.update(GbLine=7, GbDot=104, GbMode=3, GbBlank=252, GbPhase=252)
+                    if irq:
+                        # TIMA reload requests an interrupt before this fetch.
+                        m.state.update(GbReload=1, GbIME=1)
+                        m.mem[0xFFFF] = 4
+                    else:
+                        # LD BC,d16 with the high byte fetched from DIV.
+                        m.state["GbPC"] = 0xFF02
+                        m.mem[0xFF02:0xFF05] = bytes((1, 42, 0))
+                advance(quick, 1)
+                advance(full, quick.state["GbStride"] // 4)
+                idle_cost.check_boundary(full, quick, 0)
+                if irq:
+                    self.assertEqual(quick.state["GbTicks"], 16)
+                    self.assertEqual(quick.state["GbPC"], 0x100)
+                else:
+                    self.assertEqual((quick.state["GbB"], quick.state["GbC"]), (1, 42))
+
+    def test_quiet_fetch_joypad_selection_and_pending_irq(self):
+        for linked in (False, True):
+            # Keep Right held, deselect both rows, then select directions.
+            code = "3e 30 e0 00 3e 20 e0 00 fa 04 ff fb 00 00"
+            quick, full = (machine(code, linked=linked, skip_idle=q) for q in (True, False))
+            for m in (quick, full):
+                m.state.update(GbKeys=1, GbLine=5, GbDot=100, GbMode=3, GbBlank=252)
+                m.mem[0xFF00] = 48
+                m.mem[0xFFFF] = 16
+            for i in range(12):
+                advance(quick, 1)
+                advance(full, quick.state["GbStride"] // 4)
+                idle_cost.check_boundary(full, quick, i)
+                if i in (3, 4):
+                    self.assertEqual(bool(quick.mem[0xFF0F] & 16), i == 4)
+            self.assertEqual(quick.state["GbPC"], 0x60)
+
     def test_idle_skip_guards_and_last_row(self):
         m = machine("f0 80 a7 28 fb", skip_idle=True)
         state = m.state

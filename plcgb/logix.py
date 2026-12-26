@@ -348,6 +348,10 @@ def project(
             tag(local, name)
     if clocked:
         if skip_idle:
+            tag(local, "GbCover")
+            tag(local, "GbEdges")
+            tag(local, "GbRetire")
+            tag(local, "GbSampleKeys")
             tag(local, "GbStride")
             tag(local, "GbIdleAddr")
             tag(local, "GbOamAddr")
@@ -356,6 +360,8 @@ def project(
         for name in cycle.TAGS:
             tag(local, name)
         tables = image or cycle.tables(rom, False)
+        if skip_idle:
+            tables.update(cycle.coverage_tables())
     else:
         tables = image.tables() if image else {}
     for name, table in tables.items():
@@ -393,7 +399,8 @@ def project(
                 ["GbPhase := 0;", "GbTicks := 0;", "GbJoy := 0;", "GbRam := 0;", "GbTimer := 0;"]
                 if runtime else []
             )
-            + (cycle_reset() if clocked else []),
+            + (cycle_reset() if clocked else [])
+            + (["GbSampleKeys := -1;", "GbCover := -1;"] if skip_idle else []),
         ),
         ("StepScan", main(target.schedule, preloaded=preloaded, buffered=buffered, clocked=clocked).splitlines()),
         (

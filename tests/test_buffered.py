@@ -59,3 +59,52 @@ class BufferedTests(unittest.TestCase):
             if runtime:
                 self.assertIn("COP(GbMem[GbAddr],GbMem[65024],160);", code)
                 self.assertNotIn("WHILE GbTmp < 65184", code)
+
+    def test_clocked_raster_bands(self):
+        # Reuse the same storage across commands. Include the final row,
+        # a window that stops and resumes and independent palette changes.
+        state = dict.fromkeys(buffered.BAND_LOCALS, 0)
+        state.update(GbMem=bytearray(65536), GbRaster=[0] * 432, GbBands=[-1] * buffered.BAND_WORDS)
+        state["GbMem"][0xFF4A:0xFF4C] = bytes((145, 255))
+        actions = buffered.bands()
+
+        def publish(cmd, rows, count):
+            state.update(GbRequest=cmd, GbRaster=[n for plane in zip(*rows) for n in plane])
+            for action in actions:
+                action.run(state)
+            words = state["GbBands"]
+            self.assertEqual(words[:4], [cmd, count, 145, 255])
+            self.assertEqual(words[-1], cmd)
+            decoded = []
+            for i in range(count):
+                start, scroll, palette, window = words[4 + 4 * i : 8 + 4 * i]
+                self.assertEqual(start, len(decoded))
+                end = words[8 + 4 * i] if i + 1 < count else 144
+                for y in range(start, end):
+                    decoded.append((scroll, palette, window + (y - start) * 256 if window else 0))
+            if count:
+                self.assertEqual(decoded, rows)
+
+        base = [(0, 0, 0)] * 144
+        publish(256, base, 1)
+        rows = [(1, 0xFFFFFF, 0x10007 + y * 256) for y in range(144)]
+        publish(512, rows, 1)
+        rows[78] = (1, 0xFFFFFF, 0)
+        rows[143] = (1, 2, 0x18F07)
+        publish(768, rows, 4)
+        for n in (buffered.MAX_BANDS, buffered.MAX_BANDS + 1):
+            rows = [(min(y, n - 1), 2, 0) for y in range(144)]
+            publish(256 * n, rows, n if n <= buffered.MAX_BANDS else 0)
+        publish(4096, base, 1)
+
+    def test_band_publication_order(self):
+        root = ET.fromstring(logix.project(pulse(), runtime=True, buffered=True, clocked=True))
+        tag = root.find(".//Tag[@Name='GbBands']")
+        self.assertEqual(tag.get("ExternalAccess"), "Read Only")
+        self.assertEqual(int(tag.get("Dimensions")), buffered.BAND_WORDS)
+        text = "\n".join(line.text for line in root.iter("Line"))
+        for index in (1, 106):
+            self.assertIn(f"GbVideo[{index}] := 47003;", text)
+        self.assertLess(text.index("GbBands[0] := 0;"), text.index("GbBands[0] := GbRequest;"))
+        self.assertLess(text.index("GbBands[0] := GbRequest;"), text.index("GbFrameUs := ("))
+        self.assertLess(text.index("GbBands[0] := GbRequest;"), text.index("GbDone := GbRequest;"))

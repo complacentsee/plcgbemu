@@ -36,7 +36,7 @@ A 29-bit mask records groups of five scanlines that could contain a sprite, usin
 
 Joypad sampling checks both the host key mask and the guest's row selection. A change to either recomputes the input lines and checks for a falling edge before interrupt sampling.
 
-The model accelerates the fixed instruction and device logic from the same intermediate representation used for Structured Text. Specialized blocks use integer operands decoded from the local cartridge. The clocked live viewer reads the read-only `GbRaster` tag in four 108-DINT chunks, then checks that the command is still complete. Use `--clocked` on both the build and live commands. The extra reads and command checks count toward CIP requests. Existing projects and viewers use the original packet layout by default.
+The model accelerates the fixed instruction and device logic from the same intermediate representation used for Structured Text. Specialized blocks use integer operands decoded from the local cartridge. Use `--clocked` on both the build and live commands. With `--buffered` the [clocked raster transfer](design.md#clocked-raster-transfer) can return up to eight groups of scanlines in the command guard. More complex scenes, older buffered projects and unbuffered builds use four 108-DINT reads of `GbRaster`. Every response still includes 432 raster words. Rebuild the Go bridge for new clocked buffered projects.
 
 Timing references include Pan Docs on [interrupts](https://gbdev.io/pandocs/Interrupts.html), [timer edges and reloads](https://gbdev.io/pandocs/Timer_Obscure_Behaviour.html), [rendering](https://gbdev.io/pandocs/Rendering.html) and [OAM DMA](https://gbdev.io/pandocs/OAM_DMA_Transfer.html).
 

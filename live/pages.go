@@ -17,6 +17,7 @@ const (
 // The main connection owns both page tables. Each additional connection
 // owns the same half of each map. A steady scene only needs one page poll.
 type displayPages struct {
+	version int32
 	odd     videoTable
 	readers [2]bulkReader
 	maps    [2][2]videoTable
@@ -28,12 +29,13 @@ type displayPages struct {
 func pageIndex(cmd int32) int { return int(cmd >> 8 & 1) }
 
 func (d *displayPages) register(s *session, cmd int32, ref packet) error {
+	d.version = ref[1]
 	other := 1 - pageIndex(cmd)
 	var second packet
 	if err := s.Read(fmt.Sprintf("GbVideo[%d]", other*len(second)), second[:]); err != nil {
 		return err
 	}
-	if second[1] != pageVersion || second[0] != second[end] || second[2] != 0 {
+	if second[1] != ref[1] || second[0] != second[end] || second[2] != 0 {
 		return errors.New("invalid alternate video page")
 	}
 	if err := d.odd.registerRange(s, "GbVideo", len(second), len(second), "GbCommand"); err != nil {
@@ -193,7 +195,9 @@ func (d *displayPages) decode(s *session, p *packet, full bool) (int32, bool, er
 		}
 		changed += replaceBytes(s.mem[base:], data[:])
 	}
-	if check {
+	// A compact raster always checks all four idle tags after the
+	// tile and map reads, even on a full refresh.
+	if check && !(s.clocked && p[1] == bandVersion) {
 		if err := checkIdle(s, cmd); err != nil {
 			return 0, false, err
 		}

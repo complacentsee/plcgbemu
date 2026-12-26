@@ -97,7 +97,7 @@ def dispatch(code, banked=False, buffered=False):
     yield "END_CASE;"
 
 
-def reset_lines(banked=False, timed=False, preloaded=False, buffered=False, checksum=0):
+def reset_lines(banked=False, timed=False, preloaded=False, buffered=False, checksum=0, clocked=False):
     registers = reset_registers(checksum)
     if timed:
         for name in timer.TAGS:
@@ -105,7 +105,7 @@ def reset_lines(banked=False, timed=False, preloaded=False, buffered=False, chec
     if banked:
         yield "GbOffset := 0;"
     if buffered:
-        yield from pages.reset()
+        yield from pages.reset(clocked)
     else:
         yield "GbVideo[0] := 0;"
         yield f"GbVideo[1] := {VIDEO_VERSION};"
@@ -120,7 +120,7 @@ def main(schedule=DEFAULT.schedule, preloaded=False, buffered=False, clocked=Fal
     start = pages.start() if buffered else f"""GbVideo[0] := 0;
 GbVideo[{VIDEO_END}] := 0;
 GbCursor := 8;"""
-    prepare = indent("\n".join(pages.publish()), " " * 16) + "\n" if buffered else ""
+    prepare = indent("\n".join(pages.publish(clocked)), " " * 16) + "\n" if buffered else ""
     offset = "GbCursor + " if buffered else ""
     changes = "" if buffered else "GbVideo[7] := GbCursor - 8;\n                "
     front = "GbCursor" if buffered else "0"
@@ -356,6 +356,10 @@ def project(
     )
     local = sub(program, "Tags")
     if buffered:
+        if clocked:
+            tag(tags, "GbBands", "Read Only", pages.BAND_WORDS)
+            for name in pages.BAND_LOCALS:
+                tag(local, name)
         for name in pages.LOCALS:
             tag(local, name)
     if clocked:
@@ -409,7 +413,7 @@ def project(
     for name, lines in [
         (
             "BeginRun",
-            list(reset_lines(banked, timed, preloaded=preloaded, buffered=buffered, checksum=rom[0x14D]))
+            list(reset_lines(banked, timed, preloaded=preloaded, buffered=buffered, checksum=rom[0x14D], clocked=clocked))
             + (
                 ["GbPhase := 0;", "GbTicks := 0;", "GbJoy := 0;", "GbRam := 0;", "GbTimer := 0;"]
                 if runtime else []

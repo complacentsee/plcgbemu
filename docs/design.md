@@ -272,7 +272,7 @@ This table holds references to the existing change packet. The PLC still records
 
 ### Buffered display pages
 
-Use `--buffered` on both `build` and `live`. The compiler replaces the write log with protocol 47002. The PLC still owns all guest state. The frame-based runtime uses one bounded `COP` of 160 DINTs for DMA after the usual bus checks. The clocked runtime transfers one byte per machine cycle after startup. Ordinary stores only need to track writes to tile graphics and the two background maps. Each region uses its last writing command as its revision. Revisions persist across clean updates and are cleared on reset.
+Use `--buffered` on both `build` and `live`. The compiler replaces the write log with protocol 47002 for frame-based execution or 47003 for clocked execution. The PLC still owns all guest state. The frame-based runtime uses one bounded `COP` of 160 DINTs for DMA after the usual bus checks. The clocked runtime transfers one byte per machine cycle after startup. Ordinary stores only need to track writes to tile graphics and the two background maps. Each region uses its last writing command as its revision. Revisions persist across clean updates and are cleared on reset.
 
 The PLC selects one half of `GbVideo[210]` with bit 8 of the command. It clears the two publication markers before executing and sets the leading marker last. All offsets below are DINTs relative to the start of that page.
 
@@ -289,7 +289,22 @@ The primary CIP connection writes commands and cycles between two registered pag
 
 On attach, reset or a tile revision change the bridge reads all 6,144 tile bytes. It checks ownership, completion and faults again after any additional reads. The maps are shared, so the bridge finishes those reads before issuing the next command. Only the poll and reader maintenance overlap guest execution. There is no speculative input. A typical steady update needs a command write and one successful page poll. Retries, keepalives, resets and refreshes add requests.
 
-Clocked buffered sessions also transfer the entire 432-DINT raster on every completion. Each map reader takes two consecutive 108-DINT chunks, with the two connections running in parallel. The bridge joins both readers, then reads `GbFault`, `GbReady`, `GbCommand` and `GbDone` in one CIP Multiple Service Packet. A failed read or an unexpected value stops the stream. No additional connection is needed.
+### Clocked raster transfer
+
+With `--clocked --buffered`, the PLC groups adjacent scanlines from the completed `GbRaster` before publishing the page. Reading the finished raster preserves unchanged rows when the LCD stops partway through a frame. This pass never writes guest state. Its cost is included in `GbFrameUs`.
+
+The bridge reads the 37 DINTs of `GbBands` together with `GbFault`, `GbReady`, `GbCommand` and `GbDone` in one CIP Multiple Service Packet after any tile and map reads. Both command markers must match the completed command. Each band includes its first row and extends up to the next band or the end of the display.
+
+| DINT offset | Contents |
+| --- | --- |
+| 0, 36 | Completed command, with the first marker set last |
+| 1 | Number of bands, 1–8, or zero for a full raster read |
+| 2–3 | Final WY and WX register values |
+| 4–35 | Up to eight records of four DINTs each |
+
+A record contains the starting scanline and that row’s three original raster words. The first word holds LCD control and scroll, the second holds the three palettes and the third describes the window. A hidden window stays zero. For a visible window the bridge adds 256 to the third word per scanline to advance the window row while preserving its X position. The first band starts at row zero. Invalid markers, row ranges, register values or guards stop the stream.
+
+If the PLC encounters a ninth band, it publishes a count of zero. The bridge then reads all 432 raster words. Each map reader takes two consecutive 108-DINT chunks, with the two connections running in parallel. The bridge joins both readers and checks the four guard tags again. Earlier clocked 47002 projects still use this full transfer on every update. Rebuild the bridge when deploying a 47003 project. The bridge checks both pages during registration and rejects a later version change.
 
 For these sessions the first poll delay is the greater of the normal adaptive delay and 75% of the shorter of the last two PLC times, capped at 300 ms. A full refresh clears the prediction. The PLC still receives one input per update, and the bridge waits for both publication markers and the final guard before releasing the picture.
 

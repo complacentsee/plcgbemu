@@ -117,6 +117,13 @@ func (s *session) poll(cmd int32) (packet, error) {
 	} else if err := s.Read(name, p[:]); err != nil {
 		return p, fmt.Errorf("read GbVideo (requires a video-enabled build): %w", err)
 	}
+	if f := s.fast; f != nil && f.pages != nil {
+		if f.pages.version != 0 {
+			version = f.pages.version
+		} else if s.clocked && p[1] == bandVersion {
+			version = bandVersion
+		}
+	}
 	if p[1] != version {
 		return p, errors.New("unsupported video protocol")
 	}
@@ -183,10 +190,11 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 			} else if err := s.apply(p[8 : 8+p[7]]); err != nil {
 				return out, err
 			}
-			// Both deployed packet layouts omit WY and WX. Only read them
-			// when the window is enabled, under the same command guard.
+			// Older layouts omit WY and WX. The compact layout returns
+			// both registers in the same packet as the raster guard.
+			compact := pages != nil && p[1] == bandVersion
 			var window []byte
-			if s.mem[0xff40]&0x20 != 0 {
+			if !compact && s.mem[0xff40]&0x20 != 0 {
 				var pos [2]int32
 				if err := readWords(s, 0xff4a, pos[:]); err != nil {
 					return out, err
@@ -202,7 +210,13 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 			var raster []int32
 			if s.clocked {
 				raster = make([]int32, 432)
-				if pages != nil {
+				if compact {
+					window, err = pages.bands(s, cmd, raster)
+					if err != nil {
+						return out, err
+					}
+					received = time.Now()
+				} else if pages != nil {
 					if err := pages.raster(s, cmd, raster); err != nil {
 						return out, err
 					}

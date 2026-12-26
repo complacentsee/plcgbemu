@@ -563,6 +563,63 @@ The controller spent 14.674 and 14.657 seconds on movement, down from 16.177 in 
 
 One possible transport improvement is to group adjacent scanlines with the same LCD, scroll and palette values. A group can also represent a hidden window or a window with fixed X and consecutive row numbers. In an offline check, each of the 320 rasters needed at most three groups. The 733-update replay and all seven homebrews needed at most two each. The bridge still reads all 432 raster words. Any compact format would need to preserve the command checks and handle scenes with more changes.
 
+## Compact clocked raster transfer
+
+This experiment uses the [same project options and replay](#reproducing-the-comparison) as `a8a987b`. Build the Go bridge from this revision with `(cd live && go build -o ../build/live .)`. Run it with `--clocked --buffered` through the Python live command. The bridge recognizes both versions of the buffered project. The CPU, timer, display and instruction dispatch code are unchanged.
+
+The [new protocol](design.md#clocked-raster-transfer) reads up to eight groups of scanlines, WY and WX in the same Multiple Service Packet as the four guard tags. When the page fits, the bridge avoids four full raster reads. This guard also covers any preceding map and tile transfers. More complex scenes still have a complete raster available, with a second guard after those reads. The controller spends additional time grouping scanlines before it records the completion time.
+
+### Packing and compatibility checks
+
+A separate offline comparison ran the compiler’s packing code on 320 four-bank updates, 733 updates from a 32 KiB replay and 603 samples from each of the seven homebrew inputs. The Go decoder reproduced all 432 words in every case. The 64 KiB replay used one band on 105 updates, two on 203 and three on 12. No other cartridge needed more than two. A further 10,000 synthetic rasters varied the split points, scroll, palettes, window visibility, X and starting window row. All 8,000 cases with one to eight bands expanded exactly. All 2,000 cases with nine or ten bands requested a full transfer. Bridge tests include malformed ranges, invalid register values, missing or changed guard fields, a full transfer and a change of owner during fallback.
+
+The 320-update and 733-update replays matched the four-dot reference on elapsed guest time, CPU and device state, memory and raster. The per-scan IR counts and guest timing matched the control exactly. The 66 selected Mooneye tests and DMG Acid2 passed. Each homebrew matched the four-dot model at 600 boundaries and passed an acd_go round trip with zero dangling references.
+
+The acd_go round trip counted 12,783 static ST instructions, up 31, with zero dangling references. Studio 20.01 opened and exported the project. A second build produced a byte-identical L5X.
+
+### Paced L61 with compact raster transfer
+
+The [measurement method](#validation-and-timing-method) counts each completed command once. A fresh paced 1756-L61 on 20.12.79 ran each replay. The movement interval covers updates 84–159 with 72 changes. The long interval covers updates 84–319 with 172 changes. Scans, timings and calls are medians unless marked otherwise.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 35.27 | 48.45 | 39.08 | 5 | 25.048 | 23.730 |
+| Movement repeat | 76 | 3 | 32.61 | 55.84 | 35.94 | 4 | 25.426 | 24.088 |
+| Long run | 236 | 3 | 24.92 | 47.45 | 29.30 | 3 | 34.649 | 25.253 |
+
+The samples used 384, 377 and 998 requests in 3.034, 2.989 and 6.811 seconds. The PLC portions took 2.699, 2.606 and 5.871 seconds. Mac one-minute load averages went from 5.95 to 6.87 and 6.87 to 6.72. The original repeat at `aec8712` measured 3.40 updates/s.
+
+A second comparison ran the same bridge against the previous and revised projects in succession, with 320 commands each.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Previous movement | 76 | 3 | 27.85 | 39.74 | 37.83 | 7 | 24.858 | 23.550 |
+| Revised movement | 76 | 3 | 33.77 | 51.82 | 38.58 | 4 | 24.292 | 23.014 |
+| Previous long run | 236 | 3 | 22.22 | 36.15 | 32.07 | 7 | 31.872 | 23.228 |
+| Revised long run | 236 | 3 | 26.90 | 67.45 | 30.91 | 4 | 27.060 | 19.722 |
+
+The four samples used 653, 362, 1,898 and 1,069 requests in 3.057, 3.129, 7.405 and 8.721 seconds. PLC times were 2.177, 2.731, 5.104 and 7.167 seconds. The long run used 43.7% fewer requests, but its overall throughput fell 15.1%. The one-minute load average rose from 5.74 to 6.32 during the control and from 6.32 to 9.69 during the revised run. Offline validation ran concurrently. These runs show fewer requests and variable end-to-end performance.
+
+All four emulator runs matched the model on command, PC, blocks, scans, display and raster. All reported zero major and minor faults. The revised build occupied 486,457 of 524,288 user-memory DINTs, up 890.
+
+### Physical L61 with compact raster transfer
+
+The dedicated 1756-L61/B on 20.12.79 ran the same project. Its online export matched the project, tables, cartridge and routines. Startup through update 83 took 40.301 and 38.152 seconds over CIP. Both intervals below exclude startup. Mac one-minute load averages were 3.85, 3.87 and 5.07 before, between and after the runs.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 190.47 | 258.81 | 218.83 | 9 | 4.448 | 4.214 |
+| Movement repeat | 76 | 3 | 190.69 | 258.90 | 220.80 | 9.5 | 4.460 | 4.225 |
+| Long run | 236 | 3 | 160.62 | 255.03 | 184.67 | 8 | 5.758 | 4.196 |
+
+Compared with the [previous physical runs](#physical-l61-with-timer-periods), movement throughput rose 8.5% and 11.1%. The 76 commands took 17.085 and 17.041 seconds, including 761 and 777 requests. The controller used 14.816 and 14.817 seconds, about 1.9 and 2.1 ms more per update than before. Mean time outside the controller fell from 50.9 and 56.2 ms to 29.9 and 29.3 ms.
+
+Long-run throughput improved 15.7%. The 236 updates took 40.987 seconds including 34.653 seconds on the PLC. Requests fell from 2,746 to 1,952, down 28.9%. The last 160 commands, outside training, took 23.946 seconds, down from 28.487. These are successive runs under different host loads. Poll counts and time outside the PLC also depend on network conditions.
+
+All 480 completions agreed with the model on command, PC, blocks, scans, display and raster. Screen hashes also matched the previous build. Both hardware runs had zero major and minor faults. User memory rose by 890 DINTs to 485,295 of 524,288, leaving 38,993 free.
+
+At 195 ms of controller time per movement update, eliminating all transport overhead would only raise the ceiling to 5.13 updates/s. With 29.6 ms of overhead, a stable 10 updates/s would require about 70.4 ms on the PLC. The 20 updates/s stretch target would leave about 20.4 ms on the PLC.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

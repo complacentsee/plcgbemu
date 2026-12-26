@@ -40,14 +40,17 @@ class ClockCodeTests(unittest.TestCase):
         return fast
 
     def test_branch_latency_and_condition_flags(self):
+        def interrupt(m):
+            m.mem[0xFF41] |= 8
+
         rom = cartridge("05 20 fd 76")
         for b, dots, pc in ((2, 16, 256), (1, 12, 259)):
             # Leave room for exactly one branch before HBlank.
-            m = self.compare(rom, GbB=b, GbDot=232)
+            m = self.compare(rom, GbB=b, GbDot=232, setup=interrupt)
             self.assertEqual((m.state["GbStride"], m.state["GbPC"]), (dots, pc))
         # A possible taken jump would reach HBlank. Keep even an untaken
         # branch on the normal path until its outcome is known.
-        self.compare(rom, GbB=1, GbDot=236, compiled=False)
+        self.compare(rom, GbB=1, GbDot=236, setup=interrupt, compiled=False)
 
     def test_bank_identity_and_lower_bank_alias(self):
         rom = cartridge("3e 11 76")
@@ -93,8 +96,8 @@ class ClockCodeTests(unittest.TestCase):
             {"GbBug": 1},
             {"GbTimerBit": 8},
             {"GbDot": 0},
-            {"GbDot": 60, "GbMode": 2},
-            {"GbDot": 440, "GbMode": 0},
+            {"GbDot": 60, "GbMode": 0},
+            {"GbDot": 440, "GbMode": 0, "GbLine": 143},
         ):
             with self.subTest(changes=changes):
                 self.compare(rom, compiled=False, **changes)
@@ -103,6 +106,66 @@ class ClockCodeTests(unittest.TestCase):
             m.mem[0xFFFF] = 1
 
         self.compare(rom, setup=irq, GbIME=1, compiled=False)
+
+    def test_display_loads_sample_their_own_tick(self):
+        # LD A,(HL) samples eight dots after dispatch. The second load
+        # samples twelve dots later, after the intervening LD B,A.
+        for mode, dot, addr, before, after in (
+            (2, 68, 0x8000, 42, 255),
+            (2, 72, 0x8000, 255, 255),
+            (2, 72, 0xFF41, 130, 131),
+            (2, 76, 0xFF41, 131, 131),
+            (3, 244, 0x8000, 255, 42),
+            (3, 244, 0xFE00, 255, 42),
+            (3, 244, 0xFF41, 131, 128),
+            (0, 444, 0xFF44, 5, 6),
+            (0, 448, 0xFF44, 6, 6),
+            (0, 448, 0xFF41, 128, 130),
+            (0, 448, 0xFE00, 255, 255),
+        ):
+
+            def setup(m, mode=mode):
+                m.mem[0x8000] = m.mem[0xFE00] = 42
+                m.mem[0xFF41] = 128 | mode
+                m.mem[0xFF44] = 5
+
+            rom = cartridge("7e 47 7e 76")
+            rom[512:516] = rom[256:260]
+            for pc in (256, 512):
+                with self.subTest(pc=pc, addr=addr, dot=dot):
+                    m = self.compare(
+                        rom,
+                        setup=setup,
+                        pc=pc,
+                        GbMode=mode,
+                        GbDot=dot,
+                        GbH=addr >> 8,
+                        GbL=addr & 255,
+                    )
+                    self.assertEqual((m.state["GbB"], m.state["GbA"]), (before, after))
+
+    def test_rollover_search_and_interrupt_guards(self):
+        def setup(m):
+            m.mem[0xFF40] = 0x93
+            m.mem[0xFF41] = 128
+            m.mem[0xFF4A] = 6
+            m.mem[0xFE00:0xFE02] = bytes([22, 28])
+
+        rom = cartridge("3e 03 06 04 76")
+        m = self.compare(
+            rom, setup=setup, GbDot=448, GbMode=0, GbSprites=10, GbCover=-1
+        )
+        self.assertEqual(
+            (m.state["GbDot"], m.state["GbSprites"], m.state["GbWyHit"]), (8, 1, 1)
+        )
+
+        for addr, value in ((0xFF41, 160), (0xFF45, 6)):
+
+            def guard(m, addr=addr, value=value):
+                setup(m)
+                m.mem[addr] = value
+
+            self.compare(rom, setup=guard, GbDot=448, GbMode=0, compiled=False)
 
     def test_mode_two_search_precedes_store(self):
         def setup(m):

@@ -35,7 +35,7 @@ STACK = 1 << 30
 SPAN_MASK = 0x3F0000
 ID_MASK = 0x3FC00000
 # Compare and accumulate in the fields' original units. Only convert
-# elapsed dots at a timer read or when leaving the window. The longest
+# elapsed dots at a bus read or when leaving the window. The longest
 # interval is 129 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
 ID_UNIT = 1 << 22
 DOT_UNIT = 1 << 16
@@ -82,21 +82,80 @@ def falling_edge(phase):
     return c.both(c.ne("GbClockHigh", 0), c.eq(mask(phase, "GbTimerBit"), 0))
 
 
-def read(offset, *, port, when):
-    # The divider and timer have not yet been committed. Sample them
-    # at the data tick of this load, including earlier instructions.
-    tick = E("+", E("+", c.DIV, E("/", "GbStride", DOT_UNIT)), when)
-    return [
-        *port(offset),
+def read(offset, *, banked, when):
+    # Compute the bus time at this particular load. Offsets in a
+    # trained block already include the preceding instructions.
+    elapsed = E("+", E("/", "GbStride", DOT_UNIT), when)
+    tick = E("+", c.DIV, elapsed)
+    end = E("+", c.DOT, elapsed)
+    # Mode 2 locks VRAM at dot 80, four dots before STAT shows
+    # mode 3. Both regions remain inaccessible on the HBlank edge.
+    blocked = c.both(c.eq(c.MODE, 3), E("<", end, E("+", "GbBlank", 1)))
+    search = c.eq(c.MODE, 2)
+    vram = c.either(c.both(search, E(">", end, 79)), blocked)
+    oam = c.either(c.either(search, blocked), E(">", end, 455))
+    status = [
+        Branch(c.both(search, E(">", end, 83)), [S(c.DATA, c.either(c.DATA, 3))], []),
+        Branch(
+            c.both(c.eq(c.MODE, 3), E(">", end, "GbBlank")),
+            [S(c.DATA, mask(c.DATA, 252))],
+            [],
+        ),
+        Branch(
+            E(">", end, 455),
+            [
+                S(c.DATA, mask(c.DATA, 248)),
+                Branch(E(">", end, 456), [c.inc(c.DATA, 2)], []),
+            ],
+            [],
+        ),
+    ]
+    io = [
+        Branch(c.eq(rt.ADDR, 0xFF41), status, []),
+        Branch(
+            c.eq(rt.ADDR, 0xFF44),
+            [Branch(E(">", end, 455), [S(c.DATA, E("+", c.LINE, 1))], [])],
+            [],
+        ),
+        Branch(c.eq(rt.ADDR, 0xFF00), c.bus(0xFF00, dest=c.DATA), []),
         Branch(
             c.eq(rt.ADDR, 0xFF05), [Branch(falling_edge(tick), [c.inc(c.DATA)], [])], []
         ),
         Branch(c.eq(rt.ADDR, 0xFF04), [S(c.DATA, high(tick))], []),
     ]
+    high_page = [
+        Branch(
+            E(">", rt.ADDR, 0xFEFF),
+            io,
+            [
+                Branch(
+                    E("<", rt.ADDR, 0xFEA0), [Branch(oam, [S(c.DATA, 255)], [])], []
+                ),
+            ],
+        ),
+    ]
+    locked = [Branch(vram, [S(c.DATA, 255)], [])]
+    upper = [Branch(E(">", rt.ADDR, 0xFDFF), high_page, [])]
+    if not banked:
+        return [Branch(rt.within(rt.ADDR, 0x8000, 0xA000), locked, upper)]
+    bank = [
+        Branch(
+            E(">", rt.ADDR, 0x3FFF),
+            [S(c.DATA, E("table", E("+", rt.ADDR, "GbOffset"), "GbRom"))],
+            [],
+        )
+    ]
+    return [
+        Branch(
+            E("<", rt.ADDR, 0x8000),
+            bank,
+            [Branch(E("<", rt.ADDR, 0xA000), locked, upper)],
+        )
+    ]
 
 
-def actions(op, port, dots):
-    ops = c.operation(op, partial(read, port=port, when=dots))
+def actions(op, banked, dots):
+    ops = c.operation(op, partial(read, banked=banked, when=dots))
     if op not in CONDITIONAL:
         return ops
     # Guard for a taken branch and return its last tick when untaken.
@@ -121,14 +180,13 @@ def body(block, banked):
     ops = []
     for pos, op, arg, dots in block:
         pc = pos if pos < 32768 else d.BANK + pos % d.BANK
-        port = c.bank_port if banked else c.read_port
         ops.extend(
             [
                 S(c.OP, op),
                 S(c.LO, arg & 255),
                 S(c.WORD, arg),
                 S(c.PC, pc + rt.SIZES[op]),
-                *(prefix(arg) if op == 0xCB else actions(op, port, dots)),
+                *(prefix(arg) if op == 0xCB else actions(op, banked, dots)),
             ]
         )
     ops.append(S("GbLastPlan", c.descriptor(op) + arg))
@@ -280,9 +338,8 @@ def table(packed, blocks, rom):
 def ordinary(banked):
     """Use the same register and bus operations for untrained addresses."""
     groups = {}
-    port = c.bank_port if banked else c.read_port
     for op in sorted(rt.SIZES.keys() - BARRIER):
-        ops = stack(op) if op in PAIR else actions(op, port, rt.clocks(op))
+        ops = stack(op) if op in PAIR else actions(op, banked, rt.clocks(op))
         setup = []
         if op in PAIR:
             setup.extend([S("GbStack", 0), S("GbTaken", 1)])
@@ -337,18 +394,32 @@ def select(blocks, banked):
 
 def time_limit(room):
     timer = c.timer_limit()
-    # Room is an exclusive limit. Stop before mode 3, HBlank,
-    # the line boundary, or the LCD-off yield. At dot 80 reads
-    # already have a different visibility rule. Keep dot 0 for STAT.
+    # Stop before a possible interrupt, an LCD-off yield or the first
+    # line after LCD enable (mode 0 with dot < 84). A quiet visible
+    # rollover can continue up to, but not including, the next dot 80.
     # Fast timers and possible overflows also stop at the next tap.
     short_timer = c.either(E("<", "GbTimerBit", WINDOW), c.eq(c.TIMA, 255))
     stop_at_tap = c.both(c.ne("GbTimerBit", 0), short_timer)
+    quiet_line = c.both(
+        c.both(E("<", c.LINE, 143), c.eq(mask(c.STAT, 32), 0)),
+        c.ne(E("+", c.LINE, 1), c.LYC),
+    )
     return [
         S(room, E("-", 456, c.DOT)),
         Branch(
-            E("<", c.DOT, 84),
-            [S(room, E("-", 80, c.DOT))],
-            [Branch(c.eq(c.MODE, 3), [S(room, E("-", "GbBlank", c.DOT))], [])],
+            E(">", c.DOT, 456 - WINDOW - 1),
+            [Branch(quiet_line, [c.inc(room, 80)], [])],
+            [],
+        ),
+        Branch(
+            c.eq(c.MODE, 0),
+            [Branch(E("<", c.DOT, 84), [S(room, E("-", 80, c.DOT))], [])],
+            [],
+        ),
+        Branch(
+            c.both(c.eq(c.MODE, 3), c.ne(mask(c.STAT, 8), 0)),
+            [S(room, E("-", "GbBlank", c.DOT))],
+            [],
         ),
         Branch(c.eq(mask(c.LCD, 128), 0), [S(room, E("-", 70224, "GbFrameDots"))], []),
         Branch(stop_at_tap, [Branch(E("<", timer, room), [S(room, timer)], [])], []),
@@ -356,7 +427,73 @@ def time_limit(room):
     ]
 
 
-def advance_clocks(stride):
+def panel(stride):
+    # A search cannot reach HBlank in WINDOW dots. A late drawing
+    # interval can reach both HBlank and line end, but only when
+    # neither can request an interrupt. In that case rollover alone
+    # determines the final STAT, and read() handled intervening loads.
+    end, part = "GbRoom", "GbSpan"
+    # Clamp the end of the OAM search to 84, even on a partial first line.
+    objects = [
+        S(part, stride),
+        Branch(
+            E(">", end, 83), [S(part, E("-", 84, c.DOT)), S(c.DOT, 84)], [S(c.DOT, end)]
+        ),
+        *c.scan_objects(part),
+        Branch(c.eq(c.DOT, 84), c.start_drawing(), []),
+    ]
+    blank = [
+        S(c.MODE, 0),
+        *c.active_stat(),
+        Branch(
+            c.eq(end, "GbBlank"), [S(c.STAT, c.either(c.STAT, 3)), S("GbLate", 1)], []
+        ),
+    ]
+    same_line = [
+        Branch(
+            c.both(E("<", c.DOT, 84), E("<", c.LINE, 144)),
+            objects,
+            [
+                Branch(
+                    c.both(c.eq(c.MODE, 3), E(">", end, E("-", "GbBlank", 1))),
+                    blank,
+                    [],
+                ),
+            ],
+        ),
+        S(c.DOT, end),
+    ]
+    rollover = [
+        S(c.DOT, E("-", end, 456)),
+        c.inc(c.LINE),
+        S(c.LY, c.LINE),
+        S(c.MODE, 2),
+        S(c.STAT, mask(c.STAT, 248)),
+        S("GbStatLine", 0),
+        Branch(
+            E(">", c.DOT, 0),
+            [
+                c.inc(c.STAT, 2),
+                Branch(c.eq(c.LY, c.mem(0xFF4A)), [S("GbWyHit", 1)], []),
+                *c.scan_objects(c.DOT, first=True),
+            ],
+            [],
+        ),
+    ]
+    return [
+        c.inc("GbFrameDots", stride),
+        Branch(
+            c.ne(mask(c.LCD, 128), 0),
+            [
+                S(end, E("+", c.DOT, stride)),
+                Branch(E(">", end, 455), rollover, same_line),
+            ],
+            [],
+        ),
+    ]
+
+
+def advance_clocks(stride, *, dma=False):
     """Account for the group's timer transition and intervening OAM search."""
     return [
         S(c.DIV, mask(E("+", c.DIV, stride), 65535)),
@@ -369,18 +506,10 @@ def advance_clocks(stride):
             ],
             [],
         ),
-        c.inc("GbFrameDots", stride),
-        Branch(
-            c.ne(mask(c.LCD, 128), 0),
-            [
-                c.inc(c.DOT, stride),
-                Branch(
-                    c.both(E("<", c.DOT, 80), E("<", c.LINE, 144)),
-                    c.scan_objects(stride),
-                    [],
-                ),
-            ],
-            [],
+        *(
+            [c.inc("GbFrameDots", stride), c.inc(c.DOT, stride)]
+            if dma
+            else panel(stride)
         ),
         S("GbRetire", 2),
     ]
@@ -495,7 +624,7 @@ def dma_loop(banked):
         S("GbCost", c.descriptor(0x20) >> 24),
         S("GbStack", 0),
         S("GbTaken", 1),
-        *advance_clocks(stride),
+        *advance_clocks(stride, dma=True),
         S("GbCover", -1),
         *c.dma_source(),
         S(room, stride),

@@ -288,14 +288,17 @@ def rebuild_coverage():
     return Branch(both(eq("GbCover", -1), eq("GbDma", 0)), rebuild, [])
 
 
-def scan_objects(stride=4):
-    # Mode 2 inspects two OAM entries per M-cycle. The first tick always
-    # runs alone so that the LCD coincidence and window checks stay timed.
-    reset = Branch(eq(DOT, 4), [S("GbSprites", 0), S("GbObjTiles", 0), S("GbPenalty", 0)], [])
+def scan_objects(stride=4, *, first=False):
+    # Mode 2 inspects two OAM entries per M-cycle. A grouped rollover
+    # can include dot 4 even if the final dot is later.
+    def at_start(ops):
+        return ops if first else [Branch(eq(DOT, 4), ops, [])]
+
+    reset = at_start([S("GbSprites", 0), S("GbObjTiles", 0), S("GbPenalty", 0)])
     enabled = ne(mask(LCD, 2), 0)
     space = E("<", "GbSprites", 10)
     if stride == 4:
-        actions = [reset]
+        actions = reset
         for offset in (0, 4):
             addr = E("+", 0xFE00 - 8 + offset, E("*", DOT, 2))
             actions.append(Branch(both(enabled, space), scan_object(addr), []))
@@ -323,15 +326,28 @@ def scan_objects(stride=4):
         )
     ]
     return [
-        reset,
+        *reset,
         Branch(
             enabled,
             [
-                Branch(eq(DOT, 4), [rebuild_coverage()], []),
+                *at_start([rebuild_coverage()]),
                 Branch(possible, search, empty),
             ],
             [],
         ),
+    ]
+
+
+def start_drawing():
+    return [
+        S(MODE, 3),
+        *stat_edge(),
+        *capture(),
+        S(
+            "GbBlank",
+            E("+", 252, mask(E("+", mask(mem(0xFF43), 7), 3), 12)),
+        ),
+        inc("GbBlank", mask("GbPenalty", 252)),
     ]
 
 
@@ -369,16 +385,7 @@ def lcd_clock(stride=4):
                         ),
                         Branch(
                             eq(DOT, 84),
-                            [
-                                S(MODE, 3),
-                                *stat_edge(),
-                                *capture(),
-                                S(
-                                    "GbBlank",
-                                    E("+", 252, mask(E("+", mask(mem(0xFF43), 7), 3), 12)),
-                                ),
-                                inc("GbBlank", mask("GbPenalty", 252)),
-                            ],
+                            start_drawing(),
                             [],
                         ),
                         Branch(

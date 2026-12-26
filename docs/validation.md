@@ -216,6 +216,27 @@ A separate Chrome test targeted 60 FPS. After a 725-update replay, each run held
 
 All eight replays matched the reference program counter, block and scan counts, video data and final 64 KiB memory snapshots. All 400 browser frames matched the reference pixels. The L61 reported no major or minor faults.
 
+### Packed display transfer budget
+
+Could multiple CIP readers deliver a complete display snapshot while the PLC executes the next update? The registered table above averaged 27.03 ms per gameplay update, including 20.96 ms on the PLC. To maintain 37 updates/s, even with perfect overlap, a reader pool needs to finish a snapshot every 27.03 ms.
+
+The current display profile uses 8,192 bytes of video RAM, 160 bytes of sprite attributes and six LCD registers. Packing four bytes per DINT would take 8,360 bytes with padding. The paused L61/B still stored one byte per DINT. To isolate transfer time, the benchmark alternated between two equally sized regions of existing video memory. This excludes PLC packing, publication, input writes and contention with game execution.
+
+Each 511-byte connection read its assigned tables in order, with one outstanding request per connection. Each page used 17 registered tables of up to 123 payload DINTs plus a completion marker. Every reply matched the expected slot IDs, length, marker and reference words. Each cell below covers 100 transfers across two runs. With two pages queued, a reader could start its next page as soon as it finished its own tables.
+
+| CIP readers | One page in flight, transfers/s | Two pages in flight, transfers/s |
+| ---: | ---: | ---: |
+| 1 | 14.35 | 14.42 |
+| 2 | 22.13 | 22.43 |
+| 3 | 23.23 | 23.31 |
+| 4 | 23.01 | 23.53 |
+
+With four readers, queuing a second page reduced the mean interval between completions from 43.46 to 42.49 ms. Mean time from submission to delivery rose from 43.33 to 84.37 ms. Smaller tests with one page in flight took 25.04 ms for 4,920 bytes and 27.21 ms for 5,412 bytes. The controller returned to its original memory usage with no major or minor faults after table cleanup.
+
+A smaller snapshot could reuse the 6,144 bytes of tile graphics on the viewer. The entire active background map (1,024 bytes), sprite attributes and LCD registers fit in 1,192 bytes with padding. An equivalent three-table read averaged 7.17 ms over 100 transfers with one page in flight.
+
+In two offline replays of 1,250 and 1,600 updates, tile graphics stayed constant during the gameplay intervals. The viewer simulation skipped two of every three updates and refreshed the cache by comparing tile bytes on delivery. All 949 delivered frames matched the reference pixel for pixel. A live implementation would need a tile revision that survives missed updates, a refresh on revision changes and protection against mixing pages from different updates. The live client still uses incremental updates.
+
 ### Register and flag assignments at trace exits
 
 The ROM optimizer can now move register computations to the path taken when two translated sections cannot run together. Instructions that only read a shared input can still execute before the guard. A write to that input, a use of the result or a memory read in the candidate computation prevents the move.

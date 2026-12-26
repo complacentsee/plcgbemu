@@ -92,7 +92,7 @@ def falling_edge(phase, elapsed):
     return E("<", mask(phase, E("-", timer_period(), 1)), elapsed)
 
 
-def read(offset, *, banked, when):
+def read(offset, *, banked, when, io_only=False):
     # Compute the bus time at this particular load. Offsets in a
     # trained block already include the preceding instructions.
     elapsed = E("+", E("/", "GbStride", DOT_UNIT), when)
@@ -141,10 +141,14 @@ def read(offset, *, banked, when):
         ),
         Branch(c.eq(rt.ADDR, 0xFF04), [S(c.DATA, high(tick))], []),
     ]
+    # LDH already selected FF00–FF7F. Its HRAM and IE reads never
+    # enter this callback. Other loads can reach the entire address space.
+    if io_only:
+        return io
     high_page = [
         Branch(
             E(">", rt.ADDR, 0xFEFF),
-            io,
+            [Branch(E("<", rt.ADDR, 0xFF80), io, [])],
             [
                 Branch(
                     E("<", rt.ADDR, 0xFEA0), [Branch(oam, [S(c.DATA, 255)], [])], []
@@ -173,7 +177,8 @@ def read(offset, *, banked, when):
 
 
 def actions(op, banked, dots):
-    ops = c.operation(op, partial(read, banked=banked, when=dots))
+    port = partial(read, banked=banked, when=dots, io_only=op in (0xF0, 0xF2))
+    ops = c.operation(op, port)
     if op not in CONDITIONAL:
         return ops
     # The dispatcher adds the full reserved cost after this arm. Deduct
@@ -390,7 +395,7 @@ def stack(op):
         ]
     else:
         operation = [
-            S(c.mem(E("-", c.SP, 1)), high(word)),
+            c.store_ram(E("-", c.SP, 1), high(word)),
             c.inc(c.SP, -2),
             S(c.WRITE, c.SP),
             S(c.DATA, mask(word)),
@@ -729,7 +734,7 @@ def attempt(blocks, banked):
         ),
         Branch(
             c.ne(c.WRITE, 0),
-            [Branch(plain_store, [S(c.mem(c.WRITE), c.DATA), S(c.WRITE, 0)], [Exit()])],
+            [Branch(plain_store, [c.store_ram(c.WRITE, c.DATA), S(c.WRITE, 0)], [Exit()])],
             [],
         ),
         dispatch(blocks, banked),

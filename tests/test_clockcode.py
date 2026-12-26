@@ -85,6 +85,37 @@ class ClockCodeTests(unittest.TestCase):
         # Reading through a dynamic address must see the same divider.
         self.compare(cartridge("7e 47 7e 76"), GbPhase=65524, GbH=255, GbL=4)
 
+    def test_high_page_matches_general_bus_at_every_address(self):
+        from functools import partial
+
+        # Compare each immediate and register-indexed LDH operation with
+        # the general bus, including I/O, HRAM and the interrupt mask.
+        base = model(cartridge()).state
+        base.update(GbA=71, GbPhase=65532, GbStride=4 * clockcode.DOT_UNIT, GbTimerBit=8)
+        for op in (0xE0, 0xE2, 0xF0, 0xF2):
+            dots = runtime.clocks(op)
+            fast = compile_actions(clockcode.actions(op, True, dots))
+            port = partial(clockcode.read, banked=True, when=dots)
+            source = "GbA" if op in (0xE0, 0xE2) else None
+            general = compile_actions(runtime.access("GbWord", source, port=port))
+            for index in range(256):
+                state = dict(base, GbWord=0xFF00 + index, GbC=index, GbLo=index)
+                expected = state.copy()
+                general(expected)
+                fast(state)
+                self.assertEqual(state, expected, (op, index))
+
+    def test_only_guarded_ram_writes_skip_display_tracking(self):
+        from plcgb import buffered, cycle
+
+        for record in (buffered.record, logix.record_video):
+            for op in clockcode.stack(0xC5):
+                self.assertEqual(list(op.st("", record)), list(op.st("")))
+            # A store that reaches the full bus can still touch VRAM.
+            bus = cycle.write_bus(True, coverage=True)
+            lines = [line for op in bus for line in op.st("", record)]
+            self.assertTrue(any("GbTiles" in line or "GbVideo" in line for line in lines))
+
     def test_interrupt_and_device_guards(self):
         rom = cartridge("06 07 05 20 fd")
         for changes in (

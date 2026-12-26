@@ -479,7 +479,9 @@ def opcode(op, size, prior=0, *, port=read_port):
         index = "GbC" if op in (0xE2, 0xF2) else LO
         address = E("+", 0xFF00, index)
         if op in (0xE0, 0xE2):
-            return access(address, A)
+            # LDH always addresses FF00–FFFF. Its pending write can
+            # never collide with the zero sentinel or the RAM gate.
+            return [S(WRITE, address), S(DATA, A)]
         # LDH addresses can only reach I/O, high RAM or IE. Only the
         # I/O page needs special reads (joypad, LCD status and scanline).
         return [

@@ -482,6 +482,11 @@ def plain_store():
     return either(eq(mask(WRITE, 0xE000), 0xC000), rt.within(WRITE, 0xFF80, 0xFFFF))
 
 
+def store_ram(address, data):
+    """Store after a WRAM/HRAM guard, without emitting a display write hook."""
+    return S(E("table", address, "GbMem"), data)
+
+
 def write_bus(banked=False, *, coverage=False):
     store = [S(mem(WRITE), DATA)]
     if coverage:
@@ -1150,7 +1155,7 @@ def step(rom_aot=False, skip_idle=False, banked=False, blocks=()):
     ]
     commit = Branch(ne(WRITE, 0), write_bus(banked, coverage=skip_idle), [])
     if blocks:
-        commit = Branch(ne(WRITE, 0), [Branch(plain_store(), [S(mem(WRITE), DATA)], commit.yes)], [])
+        commit = Branch(ne(WRITE, 0), [Branch(plain_store(), [store_ram(WRITE, DATA)], commit.yes)], [])
     if not skip_idle:
         return [
             *sample,

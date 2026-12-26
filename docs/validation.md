@@ -713,6 +713,46 @@ All 480 commands matched the model on PC, blocks, scans, display bytes and raste
 
 The two movement runs averaged 184.6 ms on the PLC and 27.1 ms outside it. Even instant transport would limit throughput to 5.42 updates/s. At this overhead, the 10 and 20 updates/s targets leave 72.9 and 22.9 ms respectively for controller work.
 
+## High-page reads and guarded RAM writes
+
+The Game Boy’s LDH instructions always access the last 256 bytes of memory. Once a read has selected an I/O register, the PLC can skip checks for ROM banks, video RAM and sprite memory. An LDH write always has a nonzero address. The PLC can also skip display tracking for stack and ordinary stores once it has checked that the destination is work RAM or high RAM. Writes to video memory still go through the full bus.
+
+The comparison uses the [same replay](#reproducing-the-comparison) and 128 trained blocks as the [profiled CASE build](#profiled-case-order). A clean rebuild reproduced the L5X byte for byte. Only the ExecuteBlock routine changed. The acd_go compiler counted 12,556 ST instructions, down from 12,687, with zero dangling references. Studio 20.01 opened and exported the ACD unchanged.
+
+An exhaustive test compared both LDH addressing modes with the general bus for reads and writes at all 256 offsets. Another 19,040 randomized windows matched the four-dot reference across 32 KiB and 64 KiB cartridges. The 320-update and 733-update cartridge replays preserved CPU and device state, elapsed guest time, display bytes and raster. The 64 KiB movement interval executed 3,599,814 model statements, down 0.27%. The 32 KiB comparison over updates 560–719 fell 0.15%. These counts exclude the display tracking code that the Logix backend adds to stores.
+
+All 66 selected Mooneye tests and DMG Acid2 passed. Seven homebrew replays matched at 600 boundaries each with unchanged scan counts. All seven ACD round trips had zero dangling references.
+
+The [timing method](#validation-and-timing-method) counts each completed command once, including CIP time. In each pair of replays, 72 of 76 movement commands changed the screen. The longer interval includes the movement repeat and had 172 changes in 236 updates. Its stationary stretches raise the update rate.
+
+### Paced L61 with high-page and RAM changes
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 25.97 | 34.98 | 28.49 | 3 | 33.492 | 31.729 |
+| Movement repeat | 76 | 3 | 26.55 | 36.59 | 29.94 | 3 | 32.581 | 30.867 |
+| Long run | 236 | 3 | 21.92 | 34.27 | 25.37 | 3 | 42.331 | 30.852 |
+
+The two fresh emulators used 481,264 of 524,288 user-memory DINTs, down 3,249. The movement intervals used 302 and 303 CIP requests over 2.269 and 2.333 seconds, including 2.018 and 2.053 seconds on the controller. The long interval used 877 requests over 5.575 seconds, with 4.775 seconds on the controller. One-minute host load averages went from 5.17 to 4.57 and from 4.57 to 4.35. Another offline test was running on the same host.
+
+The initial replay was slower than the previous emulator runs. To check the effect of host load, I ran four more fresh instances in sequence. The previous build measured 34.00 and 33.47 updates/s on the first and last runs. The new build measured 34.15 and 34.60 on the middle two. Across both pairs, that works out to 1.9% higher throughput. Host load ranged from 3.76 to 4.14. Every replay matched the model and finished with zero major or minor faults.
+
+### Physical L61 with high-page and RAM changes
+
+The dedicated 1756-L61/B ran firmware 20.12.79. Startup through update 83 took 34.162 seconds after the download, including attachment, and 32.437 seconds after reset. The one-minute host load averages before, between and after the runs were 3.35, 5.17 and 2.67.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 178.99 | 242.13 | 201.44 | 9 | 4.914 | 4.655 |
+| Movement repeat | 76 | 3 | 178.47 | 242.05 | 199.58 | 9 | 4.856 | 4.600 |
+| Long run | 236 | 3 | 152.21 | 240.00 | 169.63 | 8 | 6.193 | 4.514 |
+
+The movement intervals took 15.466 and 15.651 seconds over CIP, including 741 and 742 requests. Controller time fell 0.56% and 0.64% to 13.945 and 13.948 seconds. Of the 152 movement commands, 136 finished in less PLC time than before. The longer interval took 38.105 seconds with 1,911 requests and 32.792 seconds of PLC time. The 160 inputs beyond training took 22.453 seconds, down from 22.749.
+
+Both runs matched the model for all 480 commands, including the program counter, blocks, scans, display bytes and raster. The L61 used 480,102 of 524,288 user-memory DINTs, leaving 44,186 free. It reported zero major and minor faults.
+
+End-to-end movement throughput rose 3.8% and 3.0%. Most of that came from time outside the controller, which varied between runs. The two runs averaged 183.5 ms of PLC time and 21.2 ms outside it per update. At that overhead, reaching 10 updates/s would require cutting PLC time to 78.8 ms. The 20 updates/s stretch target would allow 28.8 ms.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

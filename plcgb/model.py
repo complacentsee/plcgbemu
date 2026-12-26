@@ -45,7 +45,7 @@ class Machine:
         self.scans = self.blocks = 0
         self.visited = set()
 
-    def frame(self, keys=0):
+    def frame(self, keys=0, *, on_step=None):
         """Run until the guest's next frame boundary. First call initializes."""
         s = self.state
         if not 0 <= keys <= 255:
@@ -55,7 +55,7 @@ class Machine:
         s.update(GbYield=0, GbKeys=keys)
         self.blocks = 0
         if self.runtime:
-            return self._run_dynamic()
+            return self._run_dynamic(on_step)
         for scan in range(1, self.schedule.max_scans + 1):
             self.scans = scan
             for _ in range(self.schedule.blocks_per_scan):
@@ -79,7 +79,7 @@ class Machine:
         s["GbFault"] = 5
         raise RuntimeError("frame scan limit exceeded")
 
-    def _run_dynamic(self):
+    def _run_dynamic(self, on_step):
         state = self.state
         actions = engine.step()
         for scan in range(1, self.schedule.max_scans + 1):
@@ -87,6 +87,8 @@ class Machine:
             for _ in range(self.schedule.blocks_per_scan):
                 self.blocks += 1
                 for _ in range(engine.BATCH):
+                    if on_step is not None:
+                        on_step(state)
                     pc = state["GbPC"]
                     self.visited.add(pc)
                     for action in actions:

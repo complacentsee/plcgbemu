@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
+from plcgb.buttons import add_inputs, inputs
 from plcgb.logix import project
 from plcgb.probe import pulse
 from plcgb.target import DEFAULT, load
@@ -57,12 +58,17 @@ def validate(source, exported, rom, report):
     print("Mint accounting:", report["gaps_by_class"])
 
 
-def run(acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False):
+def run(acd, rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks=0, buttons=b""):
     with TemporaryDirectory() as folder:
         path = Path(folder)
         src, dst = path / "Source.L5X", path / "Export.L5X"
         image, report = path / "Test.ACD", path / "counts.json"
-        src.write_bytes(project(rom, target, eager_flags=eager_flags, runtime=runtime))
+        src.write_bytes(
+            project(
+                rom, target, eager_flags=eager_flags, runtime=runtime,
+                hot_blocks=hot_blocks, buttons=buttons,
+            )
+        )
         subprocess.run([acd, "mint", "--counters-json", report, src, image], check=True)
         subprocess.run([acd, "convert", image, dst], check=True)
         counts = json.loads(report.read_text())
@@ -92,12 +98,21 @@ if __name__ == "__main__":
         help="also compile all N/H writes and compare acd_go counters",
     )
     cli.add_argument("--runtime", action="store_true")
+    cli.add_argument("--hot-blocks", type=int, default=0)
+    add_inputs(cli, default="..RRRRLL")
     args = cli.parse_args()
+    if args.hot_blocks and not args.runtime:
+        cli.error("--hot-blocks requires --runtime")
     if args.runtime and args.compare_flags:
         cli.error("runtime always computes all flags")
     target = load(args.profile)
     rom = args.rom.read_bytes() if args.rom else pulse()
-    result = {"runtime" if args.runtime else "default": run(args.acd, rom, target, runtime=args.runtime)}
+    result = {
+        "runtime" if args.runtime else "default": run(
+            args.acd, rom, target, runtime=args.runtime,
+            hot_blocks=args.hot_blocks, buttons=inputs(args) if args.hot_blocks else b"",
+        )
+    }
     if args.compare_flags:
         result["eager"] = run(args.acd, rom, target, eager_flags=True)
     print(json.dumps(result, sort_keys=True))

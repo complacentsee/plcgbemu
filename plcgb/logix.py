@@ -2,15 +2,24 @@
 
 from xml.etree import ElementTree as ET
 
+from . import aot, timer
 from . import runtime as engine
-from . import timer
 from .compiler import SCALARS, compile_rom
 from .decode import TIMER
 from .ir import Expr
 from .model import IO, RESET
 from .target import DEFAULT
 
-PUBLIC = ("GbReady", "GbDone", "GbFault", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFaultPC")
+PUBLIC = (
+    "GbReady",
+    "GbDone",
+    "GbFault",
+    "GbPC",
+    "GbBlocks",
+    "GbScans",
+    "GbFrameUs",
+    "GbFaultPC",
+)
 WORK = ("GbInit", "GbRequest", "GbCount", "GbStart", "GbNext", "GbCursor")
 NAME = "PlcGbEmu"
 
@@ -192,13 +201,33 @@ def tag(parent, name, access="None", length=None, initial=None):
             ET.SubElement(array, "Element", Index=f"[{i}]", Value=str(n))
 
 
-def runtime_scan(schedule):
+def runtime_scan(schedule, blocks=None):
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
     yield "    GbFaultPC := GbPC;"
-    yield "    GbBatch := GbBatch + 1;"
+    pad = "    "
+    if blocks:
+        # Leave the end of each scan to the interpreter when there is
+        # insufficient budget to execute a whole translated block.
+        remaining = schedule.blocks_per_scan * engine.BATCH - max(b.size for b in blocks.values())
+        yield "    GbSpan := 0;"
+        yield f"    IF (GbHalted = 0) AND (GbBatch <= {remaining}) THEN"
+        yield "        GbWrite := 0;"
+        yield from aot.dispatch(blocks, "        ", record_video)
+        yield "    END_IF;"
+        yield "    IF GbSpan > 0 THEN"
+        yield "        GbBatch := GbBatch + GbSpan;"
+        yield "        IF GbWrite <> 0 THEN"
+        for action in engine.write_bus():
+            yield from action.st("            ", record_video)
+        yield "        END_IF;"
+        yield "    ELSE"
+        pad += "    "
+    yield f"{pad}GbBatch := GbBatch + 1;"
     for action in engine.step():
-        yield from action.st("    ", record_video)
+        yield from action.st(pad, record_video)
+    if blocks:
+        yield "    END_IF;"
     yield "END_WHILE;"
     # Count partial batches too. Clear the low bits before Logix rounds
     # the division, and charge the counter arithmetic only once per scan.
@@ -206,7 +235,10 @@ def runtime_scan(schedule):
     yield f"GbCount := ((GbBatch + {size - 1}) AND {-size}) / {size};"
 
 
-def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False):
+def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks=0, buttons=b""):
+    if hot_blocks and not runtime:
+        raise ValueError("hot blocks require runtime mode")
+    blocks = aot.profile(rom, target.schedule, buttons, hot_blocks) if hot_blocks else {}
     if runtime:
         engine.validate(rom)
         code = {}
@@ -251,6 +283,8 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False):
         Disabled="false",
     )
     local = sub(program, "Tags")
+    if blocks:
+        tag(local, "GbSpan")
     if runtime:
         for name in engine.TAGS:
             tag(local, name)
@@ -276,9 +310,17 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False):
     for i, rung in enumerate(("XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);")):
         sub(sub(ladder, "Rung", Number=str(i), Type="N"), "Text").text = rung
     for name, lines in [
-        ("BeginRun", list(reset_lines(banked, timed)) + (["GbPhase := 0;"] if runtime else [])),
+        (
+            "BeginRun",
+            list(reset_lines(banked, timed)) + (["GbPhase := 0;"] if runtime else []),
+        ),
         ("StepScan", main(target.schedule).splitlines()),
-        ("ExecuteBlock", runtime_scan(target.schedule) if runtime else execute_scan(code, banked, target.schedule)),
+        (
+            "ExecuteBlock",
+            runtime_scan(target.schedule, blocks)
+            if runtime
+            else execute_scan(code, banked, target.schedule),
+        ),
     ]:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")
         for number, line in enumerate(lines):

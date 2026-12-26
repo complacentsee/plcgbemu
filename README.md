@@ -35,6 +35,17 @@ python3 -m plcgb play --runtime --rom build/orbit.gb --port 8869
 
 The [execution limits](docs/design.md#runtime-dispatch) describe the supported waits, approximate divider and silent single-player I/O. `build`, `trace`, `tools.live_trace` and `tools.roundtrip` accept the same option. Generated project files and validation traces contain the cartridge. Keep them private when using your own backup.
 
+### Translate frequently used code at build time
+
+Use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. The build runs the offline model once. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
+
+```sh
+python3 -m plcgb build --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
+python3 -m tools.roundtrip --acd acd --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
+```
+
+The second command optionally checks the generated project with `acd_go`. Choose a budget from 1 to 256. Larger budgets increase project size and can slow unprofiled paths. Omit the option to use only runtime dispatch. See [execution rules](docs/design.md#build-time-specialization) and [timing measurements](docs/validation.md#runtime-performance).
+
 ## Try Orbit
 
 [Orbit](examples/orbit.py) is a small interactive demo of VBlank interrupts, mirrored RAM and sprite DMA. It needs only Python 3.12 or later.

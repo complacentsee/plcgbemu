@@ -33,6 +33,7 @@ ADDR, DATA, WRITE = "GbAddr", "GbData", "GbWrite"
 OP, CB, SEL = "GbOp", "GbCb", "GbSelect"
 TAGS = (LO, WORD, DATA, WRITE, OP, CB, SEL, "GbPhase", "GbBatch")
 BATCH = 8
+SIZES = d.SIZE | {0xE2: 1, 0xF2: 1, 0xE9: 1}
 FAULT = "GbFault"
 
 
@@ -294,7 +295,7 @@ def step():
     # On the L61 a long CASE incurs a series of comparisons. Decode the
     # high nibble first, then use the full opcode within that group.
     groups = {}
-    for op, size in sorted((d.SIZE | {0xE2: 1, 0xF2: 1, 0xE9: 1}).items()):
+    for op, size in sorted(SIZES.items()):
         setup = [S(PC, E("+", PC, size))]
         if size > 1:
             setup.insert(0, S(LO, mem(E("+", PC, 1))))

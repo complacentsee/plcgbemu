@@ -16,7 +16,9 @@ def main():
     parser = argparse.ArgumentParser(description="Translate a DMG test program for Logix")
     parser.add_argument("command", choices=["inspect", "build", "trace", "play", "live"])
     parser.add_argument(
-        "--rom", type=Path, help="32 KiB ROM-only or 64 KiB MBC1 image (default: built-in Pulse)"
+        "--rom",
+        type=Path,
+        help="32 KiB ROM-only or 64 KiB MBC1 image (default: built-in Pulse)",
     )
     parser.add_argument("--out", type=Path, default=Path("build"))
     add_inputs(parser, default="..RRRRLL")
@@ -26,12 +28,24 @@ def main():
     parser.add_argument("--slot", type=int, default=0)
     parser.add_argument("--bridge", type=Path, default=Path("build/live"))
     parser.add_argument(
-        "--eager-flags", action="store_true", help="build comparison ST with all N/H calculations"
+        "--eager-flags",
+        action="store_true",
+        help="build comparison ST with all N/H calculations",
     )
     parser.add_argument(
-        "--runtime", action="store_true", help="experimental ROM-only instruction dispatcher"
+        "--runtime",
+        action="store_true",
+        help="experimental ROM-only instruction dispatcher",
+    )
+    parser.add_argument(
+        "--hot-blocks",
+        type=int,
+        default=0,
+        help="specialize up to 256 runtime blocks using --keys or --buttons during build",
     )
     args = parser.parse_args()
+    if args.hot_blocks and (not args.runtime or args.command != "build"):
+        parser.error("--hot-blocks requires build --runtime")
     if args.runtime and args.eager_flags:
         parser.error("runtime always computes all flags")
     if args.eager_flags and args.command != "build":
@@ -69,7 +83,14 @@ def main():
         if args.command == "build":
             dest = args.out / "PlcGbEmu.L5X"
             dest.write_bytes(
-                project(rom, target, eager_flags=args.eager_flags, runtime=args.runtime)
+                project(
+                    rom,
+                    target,
+                    eager_flags=args.eager_flags,
+                    runtime=args.runtime,
+                    hot_blocks=args.hot_blocks,
+                    buttons=inputs(args) if args.hot_blocks else b"",
+                )
             )
             print(f"Wrote {dest} (includes cartridge data)")
             return

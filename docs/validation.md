@@ -2,6 +2,33 @@
 
 Run from the repository root. The default workflow tests the original Pulse diagnostic. Additional local checks use a separate reference emulator and an optional Logix file converter. Nothing here downloads a project to hardware.
 
+## Runtime performance
+
+A dedicated 1756-L61/B running 20.12.79 executed the same 725-update input replay on three builds of a private 32 KiB cartridge. RSLogix 20.01 exported each project and the online routines were checked after download. All runs matched the interpreter's program counter, block count, scan count, and display bytes at every update. The final 64 KiB memory images matched. Controller major, minor and guest faults were zero.
+
+The table uses gameplay updates 560 through 719, indexed from zero. PLC time comes from the controller clock. Link time includes PLC execution, CIP calls and the local Go client through receipt of a complete response. Throughput is the reciprocal of mean link time. It excludes the reference model, browser rendering and pacing. The p95 uses nearest rank.
+
+| Build | Compiled ST instructions | Median PLC | p95 PLC | Median link | Median CIP calls | Updates/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original runtime | 3,290 | 160.92 ms | 206.66 ms | 186.77 ms | 18 | 5.15 |
+| Grouped opcodes, reduced bus checks and scan accounting | 3,358 | 56.61 ms | 81.23 ms | 77.87 ms | 9 | 12.26 |
+| Grouped runtime plus translated sections | 7,122 | 36.43 ms | 57.72 ms | 58.87 ms | 6 | 16.12 |
+
+The build used the first 620 updates to select 123 sections with a budget of 128. For the subsequent 100 updates outside that profile, median PLC time was 36.27 ms and link throughput was 16.77 updates/s. The translated build still spent 0.93–1.61 seconds on each of four transitions with full display refreshes. A separate 100-update live test in headless Chrome at the default 30 FPS target averaged 16.15 canvas draws per second. Its frames also matched the model. Both optimized builds passed separate 725- and 1,600-update runs on the paced emulator. These results describe one workload. The project files and cartridge stay private.
+
+### Ladder branch experiment
+
+On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.
+
+| Implementation | First arm | Eighth arm | Last arm |
+| --- | ---: | ---: | ---: |
+| Inline ST CASE | 3.57 | 4.00 | 4.48 |
+| ST CASE via JSR | 4.93 | 5.35 | 5.77 |
+| 16 ladder rungs via JSR | 5.34 | 5.31 | 5.17 |
+| One rung with 16 parallel branches via JSR | 4.98 | 5.19 | 5.06 |
+
+Each ladder branch used an EQU comparison followed by ADD and MOV. The single rung had less variation by arm than the ST routine. Inline ST was fastest on this test. The ACD round trip preserved the parallel branches as one rung. This test does not establish how many CP12 fetches occur or predict the physical cost of the ladder version.
+
 ## Block optimization
 
 Use the [playable Bricks build](#playable-bricks) for the measured workload. For a self-contained test run `python3 -m examples.chrono` and substitute `build/chrono.gb`. The block comparison checks every register, scratch value and memory byte at each frame boundary, including startup. It allows dispatch and scan counts to change.

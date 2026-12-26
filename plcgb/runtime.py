@@ -255,8 +255,18 @@ def opcode(op, size):
             )
         ]
     if op in (0xE2, 0xF2, 0xE0, 0xF0):
-        address = E("+", 0xFF00, "GbC" if op in (0xE2, 0xF2) else LO)
-        return access(address, A if op in (0xE0, 0xE2) else None)
+        offset = "GbC" if op in (0xE2, 0xF2) else LO
+        address = E("+", 0xFF00, offset)
+        if op in (0xE0, 0xE2):
+            return access(address, A)
+        # LDH addresses can only reach I/O, high RAM or IE. Only the
+        # I/O page needs special reads (joypad, LCD status and scanline).
+        return [
+            S(ADDR, address),
+            S(DATA, mem(ADDR)),
+            Branch(E("<", offset, 128), read_port(), []),
+            S(A, DATA),
+        ]
     arg = WORD if size == 3 else LO
     return lower(d.Instruction(0, op, arg, size), access, push_pair=push, pop_pair=pop)
 
@@ -281,7 +291,9 @@ def hram():
 
 @lru_cache(maxsize=1)
 def step():
-    arms = {}
+    # On the L61 a long CASE incurs a series of comparisons. Decode the
+    # high nibble first, then use the full opcode within that group.
+    groups = {}
     for op, size in sorted((d.SIZE | {0xE2: 1, 0xF2: 1, 0xE9: 1}).items()):
         setup = [S(PC, E("+", PC, size))]
         if size > 1:
@@ -291,7 +303,8 @@ def step():
         actions = setup + opcode(op, size)
         if size > 1:
             actions = [Branch(E("<", PC, 32769 - size), actions, [S(FAULT, 1)])]
-        arms[op] = actions
+        groups.setdefault(op & 0xF0, {})[op] = actions
+    pages = {key: [Case(OP, arms)] for key, arms in groups.items()}
     return [
         Branch(
             E("=", "GbHalted", 1),
@@ -299,7 +312,13 @@ def step():
             [
                 Branch(
                     E("<", PC, 32768),
-                    [S(WRITE, 0), S(OP, mem(PC)), Case(OP, arms), *write_bus()],
+                    [
+                        S(WRITE, 0),
+                        S(OP, mem(PC)),
+                        Case(mask(OP, 0xF0), pages),
+                        # Address zero is an inert ROM write in this profile.
+                        Branch(E("<>", WRITE, 0), write_bus(), []),
+                    ],
                     hram(),
                 )
             ],

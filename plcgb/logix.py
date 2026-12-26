@@ -196,13 +196,14 @@ def runtime_scan(schedule):
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
     yield "    GbFaultPC := GbPC;"
-    yield f"    IF (GbBatch AND {engine.BATCH - 1}) = 0 THEN"
-    yield "        GbCount := GbCount + 1;"
-    yield "    END_IF;"
     yield "    GbBatch := GbBatch + 1;"
     for action in engine.step():
         yield from action.st("    ", record_video)
     yield "END_WHILE;"
+    # Count partial batches too. Clear the low bits before Logix rounds
+    # the division, and charge the counter arithmetic only once per scan.
+    size = engine.BATCH
+    yield f"GbCount := ((GbBatch + {size - 1}) AND {-size}) / {size};"
 
 
 def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False):

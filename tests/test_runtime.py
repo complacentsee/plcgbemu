@@ -87,6 +87,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(m.mem[0xC000], 0x82)
         self.assertEqual(m.state["GbNZ"], 2)
 
+    def test_high_page_reads_match_absolute_reads(self):
+        for offset in range(256):
+            for op in (0xF0, 0xF2):
+                with self.subTest(offset=offset, op=op):
+                    machine = Machine(flag_demo(), runtime=True)
+                    state = machine.state
+                    state.update(GbC=offset, GbLo=offset, GbWord=0xFF00 + offset, GbKeys=17)
+                    if offset != 0:
+                        machine.mem[0xFF00 + offset] = offset ^ 0xA5
+                    ref = dict(state, GbMem=machine.mem.copy())
+                    for action in runtime.opcode(0xFA, 3):
+                        action.run(ref)
+                    for action in runtime.opcode(op, 2 if op == 0xF0 else 1):
+                        action.run(state)
+                    self.assertEqual(state, ref)
+
     def test_orbit_equivalence_and_trace(self):
         rom = build(tall=True)
         static = Machine(rom)
@@ -114,6 +130,8 @@ class RuntimeTests(unittest.TestCase):
             ["GbCommand"],
         )
         code = "\n".join(x.text for x in root.findall('.//Routine[@Name="ExecuteBlock"]//Line'))
-        self.assertIn("CASE GbOp OF", code)
+        self.assertIn("CASE (GbOp AND 240) OF", code)
+        self.assertEqual(code.count("CASE GbOp OF"), 16)
+        self.assertIn("GbCount := ((GbBatch + 7) AND -8) / 8;", code)
         self.assertIn(f"GbBatch < {16 * runtime.BATCH}", code)
         self.assertIn("GbVideo[GbCursor]", code)

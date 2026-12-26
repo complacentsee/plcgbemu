@@ -27,29 +27,50 @@ def check_boundary(reference, quick, index):
             raise AssertionError(f"boundary {index} idle skipping mismatch in {tag}")
 
 
-def elapsed(machine, key):
+def elapsed(machine, key, scan_work=None):
     # on_step runs before dispatch. Count the previous slot on subsequent
     # calls and include the final slot after the request yields.
     dots = slots = 0
+    start = machine.state["_ir_count"] if scan_work is not None else 0
+    per_scan = machine.schedule.blocks_per_scan * runtime.BATCH
 
     def observe(state):
-        nonlocal dots, slots
+        nonlocal dots, slots, start
         if slots:
             dots += state.get("GbStride", 4)
+            if scan_work is not None and slots % per_scan == 0:
+                scan_work.append(state["_ir_count"] - start)
+                start = state["_ir_count"]
         slots += 1
 
     machine.frame(key, on_step=observe)
+    if scan_work is not None:
+        # The yielding slot has no next observer, even at a full scan.
+        scan_work.append(machine.state["_ir_count"] - start)
     return dots + machine.state.get("GbStride", 4), slots
 
 
 def measure(
-    rom, keys, schedule=DEFAULT.schedule, *, rom_aot=False, hot_blocks=0, train=None, count_ir=False
+    rom,
+    keys,
+    schedule=DEFAULT.schedule,
+    *,
+    rom_aot=False,
+    hot_blocks=0,
+    train=None,
+    count_ir=False,
+    scan_ir=False,
 ):
+    count_ir = count_ir or scan_ir
     if hot_blocks and not rom_aot:
         raise ValueError("clocked hot blocks require --rom-aot")
     if train is not None and (not hot_blocks or not 0 <= train <= len(keys)):
-        raise ValueError("--train requires hot blocks and a valid number of input bytes")
-    starts = clockcode.profile(rom, schedule, keys[:train], hot_blocks) if hot_blocks else ()
+        raise ValueError(
+            "--train requires hot blocks and a valid number of input bytes"
+        )
+    starts = (
+        clockcode.profile(rom, schedule, keys[:train], hot_blocks) if hot_blocks else ()
+    )
     full = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=rom_aot)
     quick = Machine(
         rom,
@@ -66,10 +87,13 @@ def measure(
         if count_ir:
             quick.state["_ir_count"] = 0
         dots, slots = elapsed(full, key)
-        actual, used = elapsed(quick, key)
+        work = [] if scan_ir else None
+        actual, used = elapsed(quick, key, work)
         check_boundary(full, quick, index)
         if dots != actual:
-            raise AssertionError(f"boundary {index} elapsed {actual} dots, expected {dots}")
+            raise AssertionError(
+                f"boundary {index} elapsed {actual} dots, expected {dots}"
+            )
         row = {
             "update": index,
             "dots": dots,
@@ -80,6 +104,12 @@ def measure(
         }
         if count_ir:
             row["ir_statements"] = quick.state["_ir_count"]
+        if work is not None:
+            if len(work) != quick.scans:
+                raise AssertionError(
+                    f"boundary {index} counted {len(work)} of {quick.scans} scans"
+                )
+            row["scan_ir"] = work
         yield row
 
 
@@ -90,12 +120,19 @@ def main():
     parser.add_argument("--rom-aot", action="store_true")
     parser.add_argument("--hot-blocks", type=int, default=0)
     parser.add_argument(
-        "--train", type=int, help="use only this many input bytes after reset for profiling"
+        "--train",
+        type=int,
+        help="use only this many input bytes after reset for profiling",
     )
     parser.add_argument(
         "--count-ir",
         action="store_true",
         help="count executed IR statements in the optimized model",
+    )
+    parser.add_argument(
+        "--scan-ir",
+        action="store_true",
+        help="include executed IR statements for each scan and the update total",
     )
     add_inputs(parser, default="." * 51)
     args = parser.parse_args()
@@ -108,6 +145,7 @@ def main():
             hot_blocks=args.hot_blocks,
             train=args.train,
             count_ir=args.count_ir,
+            scan_ir=args.scan_ir,
         ):
             print(json.dumps(row))
     except (OSError, RuntimeError, ValueError, AssertionError) as exc:

@@ -534,9 +534,24 @@ def write_bus(banked=False, *, coverage=False):
     ]
 
 
-def dma_clock(banked=False, *, coverage=False):
+def dma_source():
+    return [
+        S("GbOrigin", E("*", mem(0xFF46), 256)),
+        Branch(E(">", "GbOrigin", 0xDFFF), [inc("GbOrigin", -8192)], []),
+    ]
+
+
+def dma_byte(banked):
+    # Countdown already decremented, so 159 is the first byte.
     source = E("+", "GbOrigin", E("-", 159, "GbDma"))
     target = mem(E("-", 0xFE9F, "GbDma"))
+    return [
+        S(target, mem(source)),
+        *([bank_read(source, target)] if banked else []),
+    ]
+
+
+def dma_clock(banked=False, *, coverage=False):
     # One startup cycle followed by 160 byte transfers.
     return [
         Branch(
@@ -547,12 +562,7 @@ def dma_clock(banked=False, *, coverage=False):
                 Branch(E("<", "GbDma", 161), [bit("GbDmaBusy", ne("GbDma", 0))], []),
                 Branch(
                     E("<", "GbDma", 160),
-                    [
-                        S("GbOrigin", E("*", mem(0xFF46), 256)),
-                        Branch(E(">", "GbOrigin", 0xDFFF), [inc("GbOrigin", -8192)], []),
-                        S(target, mem(source)),
-                        *([bank_read(source, target)] if banked else []),
-                    ],
+                    [*dma_source(), *dma_byte(banked)],
                     [],
                 ),
             ],
@@ -1136,9 +1146,14 @@ def step(rom_aot=False, skip_idle=False, banked=False, blocks=()):
         *dma_clock(banked, coverage=True),
         bus_cycle(port, [S("GbRetire", 1)]),
     ]
+    direct = direct_instruction(rom_aot, banked, blocks)
+    if blocks:
+        from .clockcode import dma_loop
+
+        direct = Branch(ne("GbDma", 0), [dma_loop(banked)], [direct])
     tick = [
         S("GbRetire", 0),
-        direct_instruction(rom_aot, banked, blocks),
+        direct,
         # 0 needs the device tick. 1 retires one decoded instruction.
         # 2 executed a group in one clock interval. Only the last write remains.
         Branch(eq("GbRetire", 0), slow, []),

@@ -93,15 +93,32 @@ class Branch:
         yield pad + "END_IF;"
 
 
+class _LoopExit(Exception):
+    pass
+
+
+class Exit:
+    """Leave the innermost WHILE, with the same semantics as Logix EXIT."""
+
+    def run(self, state):
+        raise _LoopExit
+
+    def st(self, pad, after_write=None, *, bulk_dma=False):
+        yield pad + "EXIT;"
+
+
 @dataclass
 class While:
     cond: Expr
     body: list
 
     def run(self, state):
-        while value(self.cond, state):
-            for action in self.body:
-                action.run(state)
+        try:
+            while value(self.cond, state):
+                for action in self.body:
+                    action.run(state)
+        except _LoopExit:
+            pass
 
     def st(self, pad, after_write=None, *, bulk_dma=False):
         yield f"{pad}WHILE {self.cond} DO"

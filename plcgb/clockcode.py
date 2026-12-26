@@ -13,7 +13,7 @@ from . import decode as d
 from . import runtime as rt
 from .aot import writes
 from .compiler import high, mask
-from .ir import Branch, While
+from .ir import Branch, Exit, While
 from .ir import Expr as E
 from .ir import Store as S
 from .optimize import prune, simplify
@@ -21,8 +21,8 @@ from .optimize import prune, simplify
 MAX_BLOCKS = 256
 CONDITIONAL = (d.JP | d.JR) - {0xC3, 0x18}
 # Even with the LCD and timer disabled, bound each dispatch to at most
-# sixteen instructions. A fast window crosses at most one timer transition.
-WINDOW = 64
+# 32 instructions. A fast window crosses at most one timer transition.
+WINDOW = 128
 # Only a trained entry with a known register can lower a CB prefix.
 BARRIER = {0xFB, 0xF3, 0x76, 0xCB, 8, d.RETI}
 PAIR = (d.POP | d.PUSH | d.CALLS | d.RST | d.RET | {0xF1, 0xF5}) - BARRIER
@@ -36,7 +36,7 @@ SPAN_MASK = 0x3F0000
 ID_MASK = 0x3FC00000
 # Compare and accumulate in the fields' original units. Only convert
 # elapsed dots at a timer read or when leaving the window. The longest
-# interval is 65 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
+# interval is 129 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
 ID_UNIT = 1 << 22
 DOT_UNIT = 1 << 16
 
@@ -351,7 +351,7 @@ def time_limit(room):
             [Branch(c.eq(c.MODE, 3), [S(room, E("-", "GbBlank", c.DOT))], [])],
         ),
         Branch(c.eq(mask(c.LCD, 128), 0), [S(room, E("-", 70224, "GbFrameDots"))], []),
-        Branch(c.both(stop_at_tap, E("<", timer, room)), [S(room, timer)], []),
+        Branch(stop_at_tap, [Branch(E("<", timer, room), [S(room, timer)], [])], []),
         Branch(E(">", room, WINDOW + 1), [S(room, WINDOW + 1)], []),
     ]
 
@@ -414,11 +414,23 @@ def attempt(blocks, banked):
         S(span, mask(code, SPAN_MASK)),
     ]
     plain_store = c.plain_store()
+    # Test the successor's stack first. If it cannot execute, the previous
+    # store still belongs to the normal bus. Avoid checking SP on non-stack
+    # instructions and checking address ranges on instructions without stores.
     # Only an ordinary RAM store can precede another instruction.
     # Keep it pending until the successor is admitted. If the group
     # ends, the original bus path performs the last write exactly once.
-    step = [
-        Branch(c.ne(c.WRITE, 0), [S(c.mem(c.WRITE), c.DATA), S(c.WRITE, 0)], []),
+    advance = [
+        Branch(
+            E(">", code, STACK - 1),
+            [Branch(plain, [], [Exit()])],
+            [],
+        ),
+        Branch(
+            c.ne(c.WRITE, 0),
+            [Branch(plain_store, [S(c.mem(c.WRITE), c.DATA), S(c.WRITE, 0)], [Exit()])],
+            [],
+        ),
         S("GbCost", mask(code, ID_MASK)),
         Branch(
             c.ne(mask(code, TRAINED), 0), [select(blocks, banked)], ordinary(banked)
@@ -426,20 +438,9 @@ def attempt(blocks, banked):
         c.inc(stride, span),
         S(room, E("-", room, span)),
         Branch(
-            c.both(
-                c.either(c.eq(c.WRITE, 0), plain_store),
-                c.both(E("<", c.PC, 32766), E(">", room, 4 * DOT_UNIT)),
-            ),
-            next_fetch,
-            [S(span, 0)],
+            c.either(E(">", c.PC, 32765), E("<", room, 4 * DOT_UNIT + 1)), [Exit()], []
         ),
-    ]
-    advance = [
-        Branch(
-            c.either(c.eq(mask(code, STACK), 0), plain),
-            step,
-            [S(span, 0)],
-        )
+        *next_fetch,
     ]
     start = [
         *time_limit(room),
@@ -455,3 +456,64 @@ def attempt(blocks, banked):
         ),
     ]
     return Branch(c.both(E(">", "GbCost", 65535), ready), start, [])
+
+
+def dma_loop(banked):
+    """Group complete DEC r / JR NZ trips during VBlank DMA.
+
+    Check live high RAM on each entry. No CPU data access or OAM search
+    can observe the interleaving, so transfer each byte in order before
+    returning. Leave the last, untaken branch to the regular decoder.
+    """
+    stride, room, counter = "GbStride", "GbRoom", "GbPhysical"
+    op = "GbCode"
+    reg = {5 + i * 8: r for i, r in enumerate(rt.REGS) if r}
+    match = c.both(
+        c.both(c.eq(mask(op, 0xC7), 5), c.ne(op, 0x35)),
+        c.both(c.eq(c.mem(E("+", c.PC, 1)), 0x20), c.eq(c.mem(E("+", c.PC, 2)), 0xFD)),
+    )
+    idle = c.either(c.either(c.STALL, c.WAIT), c.either("GbHalted", "GbBug"))
+    devices = c.either(c.either("GbEnable", "GbReload"), c.either("GbLate", "GbSerial"))
+    safe = c.both(
+        c.eq(c.either(idle, devices), 0),
+        c.both(c.eq(c.PENDING, 0), c.both(E(">", c.LINE, 143), c.ne(c.DOT, 0))),
+    )
+    # Never cross the last DMA byte, the next interrupt or a scanline.
+    duration = E("+", E("*", "GbDma", 4), 1)
+    byte = [c.inc("GbDma", -1), *c.dma_byte(banked), c.inc(room, -4)]
+    # The last DEC borrowed from bit 4 exactly when its result ends in
+    # 0xF. JR leaves those flags intact. Its raw fetch includes the next
+    # byte in the WORD latch even though only LO is consumed.
+    finish = [
+        rt.Case(op, {n: [S(r, counter)] for n, r in reg.items()}),
+        S(c.NZ, counter),
+        Branch(c.eq(mask(counter, 15), 15), [S(c.NH, 96)], [S(c.NH, 64)]),
+        S(c.OP, 0x20),
+        S(c.LO, 0xFD),
+        S(rt.ADDR, E("+", c.PC, 3)),
+        S(c.WORD, E("+", 0xFD, E("*", c.mem(rt.ADDR), 256))),
+        S("GbCost", c.descriptor(0x20) >> 24),
+        S("GbStack", 0),
+        S("GbTaken", 1),
+        *advance_clocks(stride),
+        S("GbCover", -1),
+        *c.dma_source(),
+        S(room, stride),
+        While(E(">", room, 0), byte),
+        c.bit("GbDmaBusy", c.ne("GbDma", 0)),
+    ]
+    run = [
+        *time_limit(room),
+        Branch(E(">", room, duration), [S(room, duration)], []),
+        S(stride, 0),
+        rt.Case(op, {n: [S(counter, r)] for n, r in reg.items()}),
+        While(
+            c.both(c.ne(counter, 1), E(">", room, 16)),
+            [S(counter, mask(E("-", counter, 1))), c.inc(stride, 16), c.inc(room, -16)],
+        ),
+        Branch(c.ne(stride, 0), finish, [S(stride, 4)]),
+    ]
+    bounds = c.both(rt.within(c.PC, 0xFF80, 0xFFFC), rt.within("GbDma", 4, 161))
+    return Branch(
+        bounds, [S(op, c.mem(c.PC)), Branch(c.both(safe, match), run, [])], []
+    )

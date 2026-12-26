@@ -39,7 +39,7 @@ python3 -m plcgb play --runtime --clocked --skip-idle --rom-aot --rom /path/to/c
 python3 -m plcgb build --runtime --clocked --skip-idle --rom-aot --buffered --rom /path/to/cartridge.gb
 ```
 
-The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command. In two [physical L61/B movement replays](docs/validation.md#physical-l61-with-packed-dispatch), the 128-entry build delivered 2.03 and 2.05 completed updates/s over CIP on a 64 KiB cartridge, with 1.93 and 1.95 visible changes/s. It occupied 447,806 of 524,288 user-memory DINTs.
+The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command. In two [physical L61/B movement replays](docs/validation.md#physical-l61-with-wider-windows), the 128-entry build delivered 2.39 and 2.42 completed updates/s over CIP on a 64 KiB cartridge, with 2.26 and 2.29 visible changes/s. It occupied 452,328 of 524,288 user-memory DINTs.
 
 For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
 

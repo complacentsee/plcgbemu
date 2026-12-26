@@ -7,7 +7,7 @@ generated from decoded byte values and the same built-in IR operations.
 from functools import lru_cache
 
 from . import cycle, runtime
-from .ir import Branch, Store, While
+from .ir import Branch, Exit, Store, While
 
 OPERATORS = {
     "+": "+",
@@ -53,6 +53,8 @@ def statements(actions, pad, *, count=False):
             if action.no:
                 yield pad + "else:"
                 yield from statements(action.no, pad + " ", count=count)
+        elif isinstance(action, Exit):
+            yield pad + "break"
         elif isinstance(action, While):
             yield f"{pad}while {expression(action.cond)}:"
             yield from statements(action.body, pad + " ", count=count)

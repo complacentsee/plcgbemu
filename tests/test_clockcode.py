@@ -4,10 +4,11 @@ import unittest
 from xml.etree import ElementTree as ET
 
 from plcgb import clockcode, logix
+from plcgb.cycle_eval import compile_actions
 from plcgb.model import Machine
 from plcgb.target import Schedule
 from tests.test_clocked_banks import cartridge
-from tools.idle_cost import OAM_SCRATCH, check_boundary, measure
+from tools.idle_cost import OAM_SCRATCH, check_boundary, elapsed, measure
 
 
 def model(rom, starts=()):
@@ -115,7 +116,7 @@ class ClockCodeTests(unittest.TestCase):
 
     def test_bounded_loop_and_window_tail(self):
         m = self.compare(cartridge("05 20 fd 76"), GbB=9)
-        self.assertEqual((m.state["GbStride"], m.state["GbB"]), (64, 5))
+        self.assertEqual((m.state["GbStride"], m.state["GbB"]), (128, 1))
         self.assertEqual(m.state["GbPC"], 256)
         # A write to WRAM is visible to the next instruction in the
         # same group, while the I/O store at the end goes via the bus.
@@ -203,6 +204,92 @@ class ClockCodeTests(unittest.TestCase):
                     full.cycle_step(full.state)
                 check_boundary(full, fast, code)
 
+    def test_vblank_dma_loops(self):
+        # High RAM is mutable and never selected by the ROM profiler.
+        # Cover all seven DEC registers. Include wrap, half borrow, the
+        # final taken trip, remapped ROM, echo and an exact DMA end.
+        rom = cartridge("00 76")
+        rom[0x8000:0x80A0] = bytes(range(160))
+        full, fast = model(rom), model(rom, (256,))
+        for n, reg in enumerate(clockcode.rt.REGS):
+            if reg is None:
+                continue
+            for initial, left, source, dots in [
+                (0, 160, 0x40, 128),
+                (2, 160, 0xC0, 16),
+                (17, 8, 0xE0, 32),
+                (9, 31, 0xC0, 112),
+                (1, 160, 0xC0, 4),
+            ]:
+                with self.subTest(reg=reg, initial=initial):
+                    for m in (full, fast):
+                        m.state.update(
+                            GbPC=0xFFB2,
+                            GbOffset=0x4000,
+                            GbLine=146,
+                            GbMode=1,
+                            GbDot=144,
+                            GbDma=left,
+                            GbDmaBusy=1,
+                            GbCarry=1,
+                            GbTimerBit=128,
+                            GbPhase=0xFFB0,
+                            GbClockHigh=128,
+                            GbCover=0,
+                        )
+                        m.state[reg] = initial
+                        m.mem[0xFFB2:0xFFB6] = bytes((5 + 8 * n, 0x20, 0xFD, 0xC9))
+                        m.mem[0xFF46] = source
+                        m.mem[0xFF04] = 255
+                        m.mem[0xFF05] = 51
+                        m.mem[0xFFFF] = 0
+                        m.mem[0xC000:0xC0A0] = bytes(reversed(range(160)))
+                        m.mem[0xFE00:0xFEA0] = bytes([0xAA]) * 160
+                    fast.cycle_step(fast.state)
+                    self.assertEqual(fast.state["GbStride"], dots)
+                    for _ in range(dots // 4):
+                        full.cycle_step(full.state)
+                    check_boundary(full, fast, n)
+                    self.assertEqual(fast.state["GbCover"], -1)
+                    self.assertEqual(fast.state["GbDma"], left - dots // 4)
+
+    def test_vblank_dma_barriers(self):
+        rom = cartridge("00 76")
+
+        def setup(m):
+            m.mem[0xFF80:0xFF84] = bytes.fromhex("0d 20 fd c9")
+            m.mem[0xFF46] = 0xC0
+            m.mem[0xFF05] = 255
+
+        initial = {"GbDma": 160, "GbDmaBusy": 1, "GbC": 20, "GbLine": 150, "GbMode": 1}
+        for guard in (
+            {"GbDma": 161},
+            {"GbDma": 3},
+            {"GbLine": 143},
+            {"GbDot": 440},
+            {"GbLine": 153, "GbDot": 0},
+            {"GbSerial": 1},
+            {"GbTimerBit": 128, "GbPhase": 240, "GbClockHigh": 128},
+            {"GbEnable": 1},
+            {"GbBug": 1},
+        ):
+            with self.subTest(guard=guard):
+                m = self.compare(
+                    rom, pc=0xFF80, setup=setup, compiled=False, **(initial | guard)
+                )
+                self.assertEqual(m.state["GbStride"], 4)
+
+    def test_window_exit_keeps_pending_store(self):
+        # A following stack instruction with a bad SP must leave the
+        # earlier store for the mapped bus exactly once.
+        for hi in (0xC0, 0xFF):
+            rom = cartridge("77 c5 76")
+            m = self.compare(rom, GbH=hi, GbL=0x42, GbA=17, GbSP=0x8000)
+            self.assertEqual(m.mem[hi * 256 + 0x42], 17)
+            self.assertEqual(
+                (m.state["GbWrite"], m.state["GbPC"]), (hi * 256 + 0x42, 257)
+            )
+
     def test_last_plan_across_stack_and_immediates(self):
         for tail in ("00", "06 12", "21 34 56"):
             # An untaken conditional return clears GbTaken. The following
@@ -264,6 +351,22 @@ class ClockCodeTests(unittest.TestCase):
         self.assertEqual(plain, counted)
         self.assertGreater(work[1], plain[1]["slots"])
         self.assertEqual(work[1], work[2])
+
+    def test_scan_work_includes_partial_and_full_final_scans(self):
+        rom = cartridge("04 18 fd")
+        opts = {"rom_aot": True, "hot_blocks": 4, "train": 0, "scan_ir": True}
+        for row in measure(rom, bytes(2), **opts):
+            self.assertEqual(len(row["scan_ir"]), row["scans"])
+            self.assertEqual(sum(row["scan_ir"]), row["ir_statements"])
+            self.assertGreater(min(row["scan_ir"]), 0)
+
+        m = model(rom)
+        m.cycle_step = compile_actions(m.actions, count=True)
+        m.mem[0xFF40] = 0
+        m.state.update(GbFrameDots=70224 - 4 * 128, _ir_count=0)
+        work = []
+        self.assertEqual(elapsed(m, 0, work), (512, 128))
+        self.assertEqual(work, [m.state["_ir_count"]])
 
     def test_bad_selections_and_ineligible_instructions(self):
         rom = cartridge("cd 34 12")

@@ -299,7 +299,7 @@ The acd_go lowering for classic CASE labels uses equality comparisons. A separat
 
 The scheduler keeps the opcode selector and duration in their packed bit positions inside each execution window. It restores the final instruction's decode latches once, specializes register-only CB instructions at trained addresses and uses shorter paths for plain RAM writes and high-RAM fetches. The clocked buffered client now shares the raster between the two existing map readers. It checks readiness, faults, ownership and completion with one Multiple Service Packet. Longer updates can wait up to 300 ms before the first poll.
 
-Use the same [128-entry build and replay](#reproducing-the-comparison) on this revision and `c7e1f65`. Rebuild the Go bridge for each checkout. Count only new completed guest commands, including the full CIP transfer in the elapsed time. The changes column counts only pictures that differ from the immediately preceding picture. The movement interval contains 72 changes in 76 commands. The longer interval contains 172 changes in 236 commands, including the movement interval. The quieter part of that interval increases throughput.
+Use the same [128-entry build and replay](#reproducing-the-comparison) on `bf9afd1` and `c7e1f65`. Rebuild the Go bridge for each checkout. Count only new completed guest commands, including the full CIP transfer in the elapsed time. The changes column counts only pictures that differ from the immediately preceding picture. The movement interval contains 72 changes in 76 commands. The longer interval contains 172 changes in 236 commands, including the movement interval. The quieter part of that interval increases throughput.
 
 ### Offline comparison
 
@@ -341,6 +341,55 @@ The 76-command samples took 37.374 and 36.993 seconds including transport. Throu
 All 480 completions matched the model on command, PC, blocks, scans, display and raster. The command, PC and screen hashes also matched the previous build. Both memory checks showed 447,806 of 524,288 user-memory DINTs occupied, up 1,634, with zero major or minor faults.
 
 Controller execution took 32.885 and 32.901 seconds for the movement segment, down from 34.611 and 34.600. With zero transport time this workload would still top out at 2.31 updates/s. Reaching 10 updates/s requires cutting average PLC time from about 433 ms to below 100 ms, allowing additional time for the bridge. The 20 updates/s stretch target leaves less than 50 ms per command.
+
+## Wider instruction windows and VBlank DMA
+
+Compare this revision with `bf9afd1` using the same [128-entry build and replay](#reproducing-the-comparison). The bridge binary was unchanged. The PLC can now group at most 128 guest dots, with earlier stops for timers, display events and bus activity. An explicit ST `EXIT` keeps stack and pending-store checks local to the instructions that need them. The high-RAM path executes complete taken countdown iterations during VBlank and transfers every DMA byte before resuming the ordinary scheduler.
+
+### Offline work and scan size
+
+| Updates | Slots before → after | Scans before → after | IR statements before → after |
+|---|---:|---:|---:|
+| Startup 0–83 | 104,515 → 85,454 | 852 → 705 | 11,538,126 → 10,977,248 |
+| Movement 84–159 | 105,504 → 81,937 | 859 → 685 | 8,904,525 → 7,852,152 |
+| Held out 160–319 | 136,936 → 102,667 | 1,150 → 890 | 10,560,909 → 8,977,857 |
+| Separate 32 KiB replay 0–732 | 441,137 → 302,801 | 3,769 → 2,947 | 30,781,326 → 24,584,257 |
+
+The 76 movement updates still covered 5,337,024 dots. Raising the limit alone took 8,261,842 statements. A trial grouping DMA only to the end of one instruction needed 8,242,857, a further 0.23% reduction. Grouping complete countdown trips instead took 7,806,039. Early exits and a separate timer guard increased the final statement count slightly but reduced dynamic tag references from 17,331,410 to 16,389,654. Compared with the previous build, executed divisions fell from 352,712 to 283,862 and assignments from 4,264,070 to 3,757,109. The acd_go round trip counted 11,681 static ST instructions, up from 11,481.
+
+The default schedule allows 128 dispatch slots per scan. Across 320 updates the median modeled statements per scan rose from 11,164 to 12,348 and the largest scan rose from 28,126 to 51,132. These counts exclude the bridge and publication code. Check scan times and watchdog headroom before using a new workload. Lower `blocks_per_scan` in the target profile if needed.
+
+Both cartridge replays agreed with the four-dot reference on elapsed guest time, CPU and device state, memory and raster. The synthetic tests cover every register countdown, mutable high RAM, counter wrap, half borrow, exact transfer ends, timer overflow, line boundaries, remapped sources and pending stores before rejected stack operations. Separate randomized comparisons covered 19,040 ROM windows and 7,000 DMA cases across both cartridge sizes. The selected 66 Mooneye cases and DMG Acid2 passed. All seven homebrews matched at 600 measured boundaries each and their buffered projects passed acd_go round trips with zero dangling references.
+
+Add `--scan-ir` to `python -m tools.idle_cost` to include the per-scan counts as a `scan_ir` array and their sum as `ir_statements` on each output line. Concatenate the arrays across updates for the median and peak. The four-dot reference still runs separately and checks each request boundary.
+
+### Paced L61 with wider windows
+
+Studio 20.01 opened and exported the project. A clean build produced an identical L5X. Each run used a temporary paced 1756-L61 on firmware 20.12.79. The movement interval spans updates 84–159. The long run includes that interval and continues through update 319. Each sample counts complete commands, measures bridge time including CIP and counts visible changes against the immediately preceding picture. Scans, PLC time, bridge time and calls are medians except where indicated.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 9 | 47.11 | 64.99 | 56.16 | 11 | 17.036 | 16.140 |
+| Movement repeat | 76 | 9 | 45.56 | 64.26 | 53.68 | 11 | 17.542 | 16.619 |
+| Long run | 236 | 8 | 39.60 | 62.46 | 47.59 | 9 | 23.077 | 16.819 |
+
+The samples used 948, 915 and 2,398 CIP requests in 4.461, 4.333 and 10.227 seconds. There were 72, 72 and 172 visible changes. Mac one-minute load averages went from 3.99 to 4.08 and 3.88 to 3.22. The movement repeat at `aec8712` delivered 3.40 updates/s. Host scheduling and load vary between measurements. All 480 updates matched on command, PC, blocks, scans, display and raster. Each run used 453,490 of 524,288 user-memory DINTs with zero major and minor faults.
+
+### Physical L61 with wider windows
+
+The lab 1756-L61/B on 20.12.79 ran the same generated project. The exported online project matched the cartridge, tables, layout and routines. Startup through update 83 took 47.735 and 45.465 seconds over CIP and is excluded below.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 9 | 348.23 | 475.44 | 414.44 | 18 | 2.389 | 2.263 |
+| Movement repeat | 76 | 9 | 347.71 | 476.42 | 401.09 | 18 | 2.416 | 2.288 |
+| Long run | 236 | 8 | 300.34 | 461.10 | 342.11 | 17 | 3.324 | 2.423 |
+
+The movement runs used 1,387 and 1,444 CIP requests in 31.812 and 31.462 seconds. Throughput improved 17.5% and 17.6% over `bf9afd1`. The longer interval used 3,648 requests in 70.999 seconds. It includes some quieter scenes. The 160 held-out commands alone took 39.537 seconds, down from 46.229. Mac one-minute load averages were 31.68, 29.83 and 6.05 before, between and after runs. A separate compiler workload was active.
+
+All 480 updates matched on command, PC, blocks, scans, display and raster. The command, PC and screen hashes also matched the previous build. Both sessions ended with zero major and minor faults and used 452,328 of 524,288 user-memory DINTs. The extra 4,522 DINTs left 71,960 free.
+
+Controller execution consumed 27.608 and 27.636 seconds of the movement samples, compared with 32.885 and 32.901 seconds before. This averages 363–364 ms per command. Even with zero bridge time the current PLC workload would reach only 2.75 updates/s. Sustaining 10 updates/s requires a further reduction of more than 72% in PLC time, plus room for transport. The paced emulator rates do not predict physical throughput.
 
 ## Runtime divider regression
 

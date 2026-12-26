@@ -31,7 +31,7 @@ Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/fros
 python3 -m tools.homebrew /path/to/cartridges --play
 ```
 
-For games that depend on LCD interrupts or timer edges, try the opt-in [clocked runtime](docs/support.md#clocked-execution). It passes the 66 selected DMG Mooneye acceptance tests and DMG Acid2 offline. Use `--skip-idle` to combine safe instruction cycles, sprite searches and idle waits. The earlier scanline shortcut cut median time on a static screen from 2,278 ms to 177 ms on a [physical L61/B](docs/validation.md#clocked-idle-performance). The updated scheduler reduced median gameplay scans from 26 to 13 in an offline replay. Keep the default runtime for throughput. Clocked execution cannot use hot blocks.
+For games that depend on LCD interrupts or timer edges, try the opt-in [clocked runtime](docs/support.md#clocked-execution). It passes the 66 selected DMG Mooneye acceptance tests and DMG Acid2 offline. Use `--skip-idle` to combine safe instruction cycles, sprite searches and idle waits. The earlier scanline shortcut cut median time on a static screen from 2,278 ms to 177 ms on a [physical L61/B](docs/validation.md#clocked-idle-performance). The updated scheduler reduced median gameplay scans from 26 to 13 in an offline replay. Keep the default runtime for throughput. For a trained clocked build, add `--hot-blocks 128` and representative inputs to the build command. This option requires `--rom-aot --skip-idle` and uses extra controller memory. See the [measurement and build recipe](docs/validation.md#clocked-rom-blocks).
 
 ```sh
 python3 -m tools.homebrew /path/to/cartridges --play --clocked --skip-idle
@@ -39,7 +39,7 @@ python3 -m plcgb play --runtime --clocked --skip-idle --rom-aot --rom /path/to/c
 python3 -m plcgb build --runtime --clocked --skip-idle --rom-aot --buffered --rom /path/to/cartridge.gb
 ```
 
-The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command. A [physical L61/B replay](docs/validation.md#dedicated-physical-l61b-201279) sustained 1.15 completed updates/s over CIP on a 64 KiB cartridge, with 1.09 visible screen changes/s.
+The clocked commands above also accept [64 KiB MBC1 cartridges](docs/design.md#banked-cartridges) without external RAM. For live play, rebuild the Go bridge with `(cd live && go build -o ../build/live .)` and use `--clocked` with the same local ROM. The bridge checks all four banks before sending a command. In two [physical L61/B movement replays](docs/validation.md#physical-l61-with-trained-blocks), 128 trained blocks improved throughput from 1.15 to 1.475 completed updates/s over CIP on a 64 KiB cartridge, with 1.40 visible screen changes/s. The build occupied 379,067 of 524,288 user-memory DINTs.
 
 For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
 
@@ -53,7 +53,7 @@ The [runtime divider](docs/design.md#runtime-divider) advances with guest instru
 
 ### Translate frequently used code at build time
 
-Use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. By default the build runs the offline model once and links up to four sections that frequently run together. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
+For the default runtime, use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. By default the build runs the offline model once and links up to four sections that frequently run together. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
 
 ```sh
 python3 -m plcgb build --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
@@ -79,7 +79,7 @@ python3 -m tools.runtime_cost --rom-aot --rom build/orbit.gb --keys RULDRULD --t
 
 To investigate slow frames, add `--per-update` to `tools.runtime_cost`. Match each update to the viewer trace using reset as update zero. Compare `table_steps` and `translated_dispatches` across budgets with the same inputs and training prefix. Use controller timing to check the result. The [larger profile measurements](docs/validation.md#larger-rom-profiles) cover code size and frame times. On a [physical L61/B](docs/validation.md#physical-l61-rom-profile), the 576-section ROM build reduced median PLC time by 11.4% compared with the earlier 384-section runtime build and left only 59.84 KiB of user memory free.
 
-Offline play and trace use the generated tables for all ROM instructions. Combining `--rom-aot` and `--hot-blocks` lets the compiler fit sections to scan boundaries and link up to eight of them, including guarded work RAM writes. The compiler also keeps frequently used jumps into the middle of a chain available as direct entries. This trades additional ST code for fewer lookups. See the [performance measurements](docs/validation.md#direct-entry-into-chains). Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
+Offline play and trace use the generated tables for all ROM instructions. In the default runtime, combining `--rom-aot` and `--hot-blocks` lets the compiler fit sections to scan boundaries and link up to eight of them, including guarded work RAM writes. The compiler also keeps frequently used jumps into the middle of a chain available as direct entries. This trades additional ST code for fewer lookups. See the [performance measurements](docs/validation.md#direct-entry-into-chains). Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
 
 ## Try Orbit
 

@@ -4,9 +4,10 @@ import argparse
 import json
 from pathlib import Path
 
-from plcgb import cycle, runtime
+from plcgb import clockcode, cycle, runtime
 from plcgb.buttons import add_inputs, inputs
 from plcgb.compiler import SCALARS
+from plcgb.cycle_eval import compile_actions
 from plcgb.model import Machine
 from plcgb.target import DEFAULT, load
 
@@ -41,16 +42,35 @@ def elapsed(machine, key):
     return dots + machine.state.get("GbStride", 4), slots
 
 
-def measure(rom, keys, schedule=DEFAULT.schedule, *, rom_aot=False):
+def measure(
+    rom, keys, schedule=DEFAULT.schedule, *, rom_aot=False, hot_blocks=0, train=None, count_ir=False
+):
+    if hot_blocks and not rom_aot:
+        raise ValueError("clocked hot blocks require --rom-aot")
+    if train is not None and (not hot_blocks or not 0 <= train <= len(keys)):
+        raise ValueError("--train requires hot blocks and a valid number of input bytes")
+    starts = clockcode.profile(rom, schedule, keys[:train], hot_blocks) if hot_blocks else ()
     full = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=rom_aot)
-    quick = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=rom_aot, skip_idle=True)
+    quick = Machine(
+        rom,
+        schedule,
+        runtime=True,
+        clocked=True,
+        rom_aot=rom_aot,
+        skip_idle=True,
+        clock_blocks=starts,
+    )
+    if count_ir:
+        quick.cycle_step = compile_actions(quick.actions, count=True)
     for index, key in enumerate(bytes(1) + keys):
+        if count_ir:
+            quick.state["_ir_count"] = 0
         dots, slots = elapsed(full, key)
         actual, used = elapsed(quick, key)
         check_boundary(full, quick, index)
         if dots != actual:
             raise AssertionError(f"boundary {index} elapsed {actual} dots, expected {dots}")
-        yield {
+        row = {
             "update": index,
             "dots": dots,
             "reference_slots": slots,
@@ -58,6 +78,9 @@ def measure(rom, keys, schedule=DEFAULT.schedule, *, rom_aot=False):
             "reference_scans": full.scans,
             "scans": quick.scans,
         }
+        if count_ir:
+            row["ir_statements"] = quick.state["_ir_count"]
+        yield row
 
 
 def main():
@@ -65,11 +88,26 @@ def main():
     parser.add_argument("--rom", type=Path, required=True)
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--rom-aot", action="store_true")
+    parser.add_argument("--hot-blocks", type=int, default=0)
+    parser.add_argument(
+        "--train", type=int, help="use only this many input bytes after reset for profiling"
+    )
+    parser.add_argument(
+        "--count-ir",
+        action="store_true",
+        help="count executed IR statements in the optimized model",
+    )
     add_inputs(parser, default="." * 51)
     args = parser.parse_args()
     try:
         for row in measure(
-            args.rom.read_bytes(), inputs(args), load(args.profile).schedule, rom_aot=args.rom_aot
+            args.rom.read_bytes(),
+            inputs(args),
+            load(args.profile).schedule,
+            rom_aot=args.rom_aot,
+            hot_blocks=args.hot_blocks,
+            train=args.train,
+            count_ir=args.count_ir,
         ):
             print(json.dumps(row))
     except (OSError, RuntimeError, ValueError, AssertionError) as exc:

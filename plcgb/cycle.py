@@ -714,7 +714,7 @@ def fetch_byte(dest, n, banked):
     ]
 
 
-def fetch(rom_aot, banked):
+def fetch(rom_aot, banked, *, expanded=False, blocks=(), after=()):
     # Address translation for executable echo RAM is handled on each read.
     raw = [
         *fetch_byte(OP, 0, banked),
@@ -735,20 +735,35 @@ def fetch(rom_aot, banked):
                 S("GbDispatch", PC),
                 Branch(E(">", PC, 16383), [inc("GbDispatch", "GbOffset")], []),
             ]
-        index = E("/", mask("GbDispatch" if banked else PC, 65534 if banked else 32766), 2)
+        addr = "GbDispatch" if banked else PC
+        if expanded:
+            # One descriptor per physical PC. The low 15 bits still
+            # identify the single-instruction fallback for every address.
+            setup.append(S("GbCost", E("table", addr, "GbEntry")))
+        else:
+            index = E("/", mask(addr, 65534 if banked else 32766), 2)
+            setup.extend(
+                [
+                    S("GbCost", E("table", index, "GbEntry")),
+                    Branch(
+                        eq(mask(PC, 1), 1),
+                        [S("GbCost", E("/", mask("GbCost", 0x7FFF0000), 65536))],
+                        [],
+                    ),
+                ]
+            )
         lookup = [
-            S("GbCost", E("table", index, "GbEntry")),
-            Branch(
-                eq(mask(PC, 1), 1), [S("GbCost", E("/", mask("GbCost", 0x7FFF0000), 65536))], []
-            ),
             S("GbCost", E("table", mask("GbCost", 32767), "GbPlan")),
             S(OP, E("/", mask("GbCost", 0xFF0000), 65536)),
             S(WORD, mask("GbCost", 65535)),
             S(LO, mask(WORD)),
         ]
+        if blocks:
+            from .clockcode import attempt
+
+            lookup = [attempt(blocks, banked), Branch(eq("GbRetire", 0), lookup, [])]
         raw = [Branch(eligible, setup + lookup, raw)]
-    return [
-        *raw,
+    finish = [
         S("GbCost", E("/", mask("GbCost", 0x7F000000), 16777216)),
         S(WAIT, mask("GbCost", 252)),
         Branch(
@@ -759,7 +774,9 @@ def fetch(rom_aot, banked):
         S(PC, mask(E("+", PC, E("-", mask("GbCost", 3), "GbBug")), 65535)),
         S("GbBug", 0),
         *stack_plan()[0],
+        *after,
     ]
+    return raw + ([Branch(eq("GbRetire", 0), finish, [])] if blocks else finish)
 
 
 def enter_irq():
@@ -782,13 +799,13 @@ def enter_irq():
     ]
 
 
-def boundary(rom_aot, banked):
+def boundary(rom_aot, banked, expanded=False):
     return [
         Branch(ne(PENDING, 0), [S("GbHalted", 0)], []),
         Branch(
             both(ne(PENDING, 0), eq("GbIME", 1)),
             [S("GbIME", 0), S("GbEnable", 0), S("GbBug", 0), S(STALL, 20), S("GbStackWord", PC)],
-            [Branch(eq("GbHalted", 0), fetch(rom_aot, banked), [])],
+            [Branch(eq("GbHalted", 0), fetch(rom_aot, banked, expanded=expanded), [])],
         ),
     ]
 
@@ -997,7 +1014,7 @@ def instruction_stride():
     return [Branch(eq(busy, 0), [choose], [])]
 
 
-def direct_instruction(rom_aot, banked):
+def direct_instruction(rom_aot, banked, blocks=()):
     """Prefetch only when sampling the first timer tick cannot affect decoding.
 
     If an instruction straddles an event, WAIT is now nonzero and the
@@ -1028,10 +1045,13 @@ def direct_instruction(rom_aot, banked):
     ]
     return Branch(
         can_fetch,
-        [
-            *fetch(rom_aot, banked),
-            Branch(both(simple, both(stable, timer)), finish, []),
-        ],
+        fetch(
+            rom_aot,
+            banked,
+            expanded=bool(blocks),
+            blocks=blocks,
+            after=[Branch(both(simple, both(stable, timer)), finish, [])],
+        ),
         [],
     )
 
@@ -1056,7 +1076,7 @@ def bus_cycle(port, complete):
 
 
 @lru_cache(maxsize=8)
-def step(rom_aot=False, skip_idle=False, banked=False):
+def step(rom_aot=False, skip_idle=False, banked=False, blocks=()):
     port = bank_port if banked else read_port
     # Sample the divider before checking IF. DMA and LCD changes then
     # precede this cycle's data access. WAIT survives a VBlank yield.
@@ -1067,7 +1087,7 @@ def step(rom_aot=False, skip_idle=False, banked=False):
     ]
     start = [
         *timer_clock(),
-        Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot, banked), []),
+        Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot, banked, bool(blocks)), []),
     ]
     commit = Branch(ne(WRITE, 0), write_bus(banked, coverage=skip_idle), [])
     if not skip_idle:
@@ -1093,9 +1113,11 @@ def step(rom_aot=False, skip_idle=False, banked=False):
     ]
     tick = [
         S("GbRetire", 0),
-        direct_instruction(rom_aot, banked),
+        direct_instruction(rom_aot, banked, blocks),
+        # 0 needs the device tick. 1 retires one decoded instruction.
+        # 2 already executed a whole block and needs only the bus commit.
         Branch(eq("GbRetire", 0), slow, []),
-        Branch(ne("GbRetire", 0), retire(port), []),
+        Branch(eq("GbRetire", 1), retire(port), []),
         commit,
     ]
     return [

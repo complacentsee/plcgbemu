@@ -140,8 +140,10 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.skip_idle and not args.clocked:
         cli.error("--skip-idle requires offline --clocked")
-    if args.clocked and (not args.runtime or args.hot_blocks):
-        cli.error("--clocked requires --runtime without hot blocks")
+    if args.clocked and not args.runtime:
+        cli.error("--clocked requires --runtime")
+    if args.clocked and args.hot_blocks and not (args.rom_aot and args.skip_idle):
+        cli.error("clocked hot blocks require --rom-aot and --skip-idle")
     if args.rom_aot and not args.runtime:
         cli.error("--rom-aot requires --runtime")
     if args.hot_blocks and not args.runtime:

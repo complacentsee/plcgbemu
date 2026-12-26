@@ -218,6 +218,9 @@ def tag(parent, name, access="None", length=None, initial=None):
 
 
 def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=False, skip_idle=False, banked=False):
+    clock_blocks = ()
+    if clocked and blocks:
+        clock_blocks, blocks = blocks, None
     record = pages.record if buffered else record_video
     yield "GbBatch := 0;"
     yield f"WHILE (GbBatch < {schedule.blocks_per_scan * engine.BATCH}) AND (GbYield = 0) AND (GbFault = 0) DO"
@@ -255,7 +258,8 @@ def runtime_scan(schedule, blocks=None, image=None, buffered=False, clocked=Fals
         yield f"{pad}GbFaultPC := GbPC;"
     yield f"{pad}GbBatch := GbBatch + 1;"
     actions = (
-        cycle.step(bool(image), skip_idle, banked) if clocked else image.step() if image else engine.step()
+        cycle.step(bool(image), skip_idle, banked, clock_blocks)
+        if clocked else image.step() if image else engine.step()
     )
     for action in actions:
         yield from action.st(pad, record, bulk_dma=buffered)
@@ -281,8 +285,10 @@ def project(
         raise ValueError("idle skipping requires clocked execution")
     if rom_aot and not runtime:
         raise ValueError("ROM translation requires runtime mode")
-    if clocked and (not runtime or hot_blocks):
-        raise ValueError("clocked execution requires runtime mode without hot blocks")
+    if clocked and not runtime:
+        raise ValueError("clocked execution requires runtime mode")
+    if clocked and hot_blocks and not (rom_aot and skip_idle):
+        raise ValueError("clocked hot blocks require ROM-AOT and idle skipping")
     if runtime:
         engine.validate(rom, clocked=clocked)
     image = None
@@ -291,7 +297,13 @@ def project(
     if hot_blocks and not runtime:
         raise ValueError("hot blocks require runtime mode")
     blocks = {}
-    if hot_blocks:
+    if clocked and hot_blocks:
+        from . import clockcode
+
+        starts = clockcode.profile(rom, target.schedule, buttons, hot_blocks)
+        if starts:
+            blocks = clockcode.link(rom, starts, image)
+    elif hot_blocks:
         blocks = aot.profile(rom, target.schedule, buttons, hot_blocks, rom_aot=rom_aot)
     if runtime:
         code = {}

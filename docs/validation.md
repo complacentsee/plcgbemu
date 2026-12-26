@@ -20,7 +20,7 @@ All 52 physical updates on each clocked build matched the corresponding model on
 
 ### Offline scheduler comparison
 
-The current scheduler matched the four-dot reference at all 733 boundaries on elapsed guest dots, CPU state, device state, memory and raster. The input sequence reached the reference title on update 516, then applied Start at offsets 2, 12 and 22, Up at 43, A at 48 and Down from 52 through 216.
+The current scheduler matched the four-dot reference at all 733 boundaries on elapsed guest dots, CPU state, device state, memory and raster. The input sequence reached the reference title on update 516, then applied Start at offsets 2, 12 and 22, Left (mask `02`) at 43, A at 48 and Down from 52 through 216.
 
 | Updates | Reference median scans | Row skipping only | Current median scans | Previous slots | Current slots |
 |---|---:|---:|---:|---:|---:|
@@ -37,7 +37,7 @@ python3 -m tools.idle_cost --rom /path/to/cartridge.gb --rom-aot --profile profi
 
 ## Clocked four-bank replay
 
-A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. With timer-aware batching the controller reported 260,303 of 524,288 user-memory DINTs in use and 263,985 free. That early test used only the emulator. See the [later physical measurements](#dedicated-physical-l61b-201279).
+A private 64 KiB MBC1 cartridge with no RAM used 65,536 prelinked addresses and 5,313 distinct plans. The entry and plan tables occupied 152,324 bytes. Studio 20.01 exported the buffered ROM-AOT project unchanged and downloaded it to a paced **emulated** 1756-L61/B running 20.12.79. With timer-aware batching the controller reported 260,303 of 524,288 user-memory DINTs in use and 263,985 free. That early test used only the emulator. See the [later physical measurements](#dedicated-physical-l61b-201279) and [trained build](#physical-l61-with-trained-blocks).
 
 The input sequence starts with update zero at reset. Press Start on updates 24–27. Hold Right from update 84 and add A when the update is at least 114 and its remainder modulo 42 is less than 15. All other inputs are released. Both builds matched their models on all 160 CIP responses, including command, PC, block count, scan count, display data and all 432 raster words. Both runs reported zero controller faults. One cold boot of the second image timed out before the first request. A fresh copy of the same checkpoint booted successfully.
 
@@ -142,6 +142,88 @@ The same optimized ACD ran on the lab controller with the 50% system time slice.
 | Long run | 236 | 25 | 645.35 | 988.57 | 724.12 | 45.5 | 1.627 | 1.186 |
 
 The Mac one-minute load average was 12–14 at the start, reset and finish. The two movement samples took 66.16 and 66.06 seconds over the bridge, with 3,973 and 4,039 requests. Each contained 72 changed screens. The controller reported 264,410 of 524,288 user-memory DINTs in use and 259,878 free. Both complete runs reported zero major or minor faults. Movement throughput is well short of 10 updates/s. The median controller interval alone is over seven times the 100 ms budget. Transport improvements alone cannot close that gap. The late part of the longer replay has many unchanged screens, including a static final stretch.
+
+## Clocked ROM blocks
+
+The [clocked compiler](design.md#clocked-rom-blocks) trained on reset and inputs 1–159 of the same private 64 KiB MBC1 replay. The 128-entry project uses ordinary Structured Text, including the fallback for ROM addresses outside the profile. All execution stays on the controller. The bridge sends one game command at a time and waits for a complete, verified display. The runtime contains no hard-coded game addresses, input predictions or cartridge patches.
+
+### Reproducing the comparison
+
+Supply your own compatible cartridge and keep the build directory private. For the comparison without trained blocks, omit both `--hot-blocks` and `--train` from the cost command. Omit `--hot-blocks` and `--buttons` from the build.
+
+```sh
+rom=/path/to/cartridge.gb
+keys=$(python3 -c 'print(bytes(128 if 24 <= i < 28 else 17 if i >= 114 and i % 42 < 15 else 1 if i >= 84 else 0 for i in range(1, 320)).hex())')
+python3 -m tools.idle_cost --profile profiles/l61-v20-live.json --rom "$rom" \
+  --rom-aot --buttons "$keys" --hot-blocks 128 --train 159 --count-ir
+python3 -m plcgb build --out build/mbc1-hot-l61 --profile profiles/l61-v20-live.json \
+  --runtime --clocked --skip-idle --rom-aot --buffered --rom "$rom" \
+  --hot-blocks 128 --buttons "$(printf '%.318s' "$keys")"
+python3 -m tools.mooneye /path/to/mts.zip --acid2 /path/to/acid.gb \
+  --clocked --skip-idle --hot-blocks 128 --strict
+python3 -m tools.homebrew /path/to/cartridges --clocked --skip-idle --hot-blocks 128
+```
+
+The [bridge protocol and measurement method](#validation-and-timing-method) are unchanged. Each run starts from reset. The movement sample covers 84–159. The long sample covers 84–319, including the movement repeat and a late stationary stretch. Each rate divides by the sum of end-to-end bridge intervals, including polling and display reads. Only verified new command completions count as updates. Changes count only adjacent screens that differ, including the comparison to update 83. There were 72 changes in 76 movement updates and 172 in 236 long-run updates. The long-run average overstates sustained movement speed.
+
+### Work and correctness
+
+| Interval | Slots before → after | Scans before → after | Executed IR statements before → after |
+|---|---:|---:|---:|
+| Reset through 83 | 429,495 → 392,061 | 3,394 → 3,112 | 24,150,527 → 22,957,672 |
+| Movement 84–159 | 282,757 → 212,078 | 2,253 → 1,696 | 15,210,712 → 12,321,151 |
+| Unseen inputs 160–319 | 314,390 → 252,616 | 2,529 → 2,055 | 16,894,334 → 14,419,302 |
+
+The comparison starts at `e61ea5e`. The original `aec8712` baseline took 2,657 scans for movement and 6,304 for the long sample. Trained blocks cut those by 36.2% and 40.5% respectively. Movement took the same 5,337,024 guest dots throughout. The offline counter charges each executed store, branch, selector and loop entry once, plus the statements in each executed body. This estimates interpreter work. It cannot measure CP12 cycles or predict the cost of individual Logix expressions.
+
+The optimized model agreed with four-dot ROM-AOT at all 320 boundaries on guest time, CPU and device state, memory and raster. The existing 17 screen differences from the earlier PyBoy comparison remain outside this claim. Every live command checked the sequence and input, PC, block and scan counts, display bytes and 432 raster words. The generated L5X reproduced byte-for-byte. Studio 20.01 verified the project and the online export. acd_go reported 8,692 compiled ST instructions and zero dangling references. Its mint report still listed 15 unmeasured and 7 unresolved items.
+
+The two ordinary clocked decoders and the trained build passed all 66 selected Mooneye cases and DMG Acid2 offline. Each homebrew used its own training sample and passed a 600-update replay after warm-up. The table compares total controller scans in the model with idle skipping enabled in both columns.
+
+| Homebrew | Ordinary | Trained |
+|---|---:|---:|
+| gb-pong | 2,341 | 1,914 |
+| DMG-Snake | 18,395 | 10,085 |
+| gb-tictactoe | 1,984 | 1,836 |
+| gameboy-helicopter | 3,970 | 3,189 |
+| GB-BUGS | 6,757 | 5,017 |
+| snake-game-gameboy | 4,800 | 4,326 |
+| pocket-patrick | 2,249 | 1,923 |
+
+Across these games the total fell from 40,496 to 28,290 scans. A separate 32 KiB replay trained through update 567 matched all 733 boundaries. Using Left at title offset 43 reproduced the original 999,722 slots and 8,008 scans. The trained version used 782,387 slots and 6,519 scans. Both executed 51,606,912 guest dots. The earlier notes incorrectly labeled that input Up.
+
+### Paced emulator with trained blocks
+
+Time, scan and CIP request columns are medians except for the indicated 95th percentile. The last two rows share the longer session.
+
+| L61/B 20.12.79 | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Ordinary, `e61ea5e` | 76 | 28 | 101.67 | 138.02 | 118.20 | 24 | 8.084 | 7.659 |
+| Early 256-entry trial | 76 | 23 | 77.83 | 105.83 | 95.24 | 22 | 10.299 | 9.757 |
+| Early trial repeat | 76 | 23 | 82.05 | 109.53 | 98.69 | 22 | 10.013 | 9.486 |
+| 128 entries | 76 | 22 | 73.81 | 101.18 | 87.80 | 22 | 10.636 | 10.076 |
+| 128 entries, repeat | 76 | 22 | 74.42 | 100.63 | 87.92 | 22 | 10.532 | 9.978 |
+| 128 entries, long | 236 | 18.5 | 63.55 | 98.50 | 82.24 | 21 | 14.695 | 10.710 |
+
+The 128-entry movement runs took 7.145 and 7.216 seconds over CIP, using 1,697 and 1,698 requests. The emulator used 380,229 of 524,288 user-memory DINTs, up from 265,572 without training. The earlier 256-entry experiment occupied 455,226 DINTs and used a different selection algorithm. The smaller build also permits blocks during sprite search and accounts for conditional branch tails. These measurements cannot isolate the effect of changing the budget alone.
+
+All five emulator sessions finished without controller faults. Mac one-minute load averages at the start and end were 50.22 → 27.51 for the ordinary control, 94.90 → 54.50 and 21.93 → 12.34 for the early trials, and 4.91 → 3.77 and 3.54 → 2.75 for the final runs. Host conditions varied substantially. The old 3.40 updates/s repeat at `aec8712` is historical. Compare deterministic work counts and the dedicated hardware below when judging the speedup.
+
+### Physical L61 with trained blocks
+
+The dedicated 1756-L61/B ran firmware 20.12.79 with a 50% system time slice. The same ACD passed the online comparison before the two runs. The original [untrained hardware test](#dedicated-physical-l61b-201279) used the same profile, replay and buffered CIP bridge.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 22 | 579.57 | 785.33 | 655.74 | 43 | 1.475 | 1.398 |
+| Movement repeat | 76 | 22 | 577.46 | 785.40 | 651.49 | 43 | 1.475 | 1.397 |
+| Long run | 236 | 18.5 | 489.81 | 767.28 | 563.45 | 38 | 2.008 | 1.463 |
+
+The two movement samples took 51.511 and 51.542 seconds over CIP, with 3,362 and 3,372 requests. The full 236-input interval took 117.542 seconds and 8,381 requests. Host one-minute load averages were 3.65 at the start, 2.99 at reset and 3.24 at the end. The controller used 379,067 of 524,288 user-memory DINTs, leaving 145,221 free. Both sessions completed with zero major or minor faults.
+
+Movement throughput improved about 28% over the earlier 1.15 updates/s on hardware. The controller itself accounted for 45.340 and 45.361 seconds, about 88% of bridge time. With zero transport overhead that work would still cap throughput near 1.68 updates/s. Reaching 10 on this L61 would require at least a sixfold reduction in controller time. The emulator cleared 10 completed updates/s on both movement samples, with one sample just below 10 visible changes/s. The physical target remains open.
+
+A separate offline trial executed complete stack transfers directly in ordinary work RAM and high RAM when no device event could intervene. It matched 320 boundaries but only reduced the movement count from 12,321,151 to 12,072,005 statements (2.0%). It has no measured controller gain and remains outside the build.
 
 ## Runtime divider regression
 

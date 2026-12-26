@@ -92,6 +92,8 @@ Run `python3 -m tools.homebrew /path/to/cartridges --clocked --skip-idle`. Both 
 | Snake | 82,800 | 82,800 | 17,401 | 4,800 | 94.2% |
 | Pocket Patrick | 82,826 | 8,286 | 2,375 | 2,249 | 97.3% |
 
+Add `--hot-blocks 128` to train a separate ROM-AOT build for each cartridge and check it against the same replay. The test checks guest dots as well as state at every boundary. See the [scan counts with training](validation.md#work-and-correctness).
+
 ## Measured agreement
 
 Each row shows matches out of 600 consecutive samples. The two PLC execution models agreed on memory, guest registers, interrupt state, clock state, block counts and scans throughout all seven runs. The table compares the model with independent PyBoy execution.

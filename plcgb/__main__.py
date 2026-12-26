@@ -48,7 +48,8 @@ def main():
         default=0,
         help=(
             f"specialize up to {MAX_BLOCKS} runtime blocks "
-            f"({MAX_ROM_BLOCKS} with --rom-aot) using --keys or --buttons during build"
+            f"({MAX_ROM_BLOCKS} with --rom-aot, 256 with --clocked --rom-aot --skip-idle) "
+            "using --keys or --buttons during build"
         ),
     )
     parser.add_argument(
@@ -74,8 +75,10 @@ def main():
         parser.error("--skip-idle requires offline --clocked")
     if args.buffered and args.command not in ("build", "live"):
         parser.error("--buffered requires build or live")
-    if args.clocked and (args.hot_blocks or (not args.runtime and args.command != "live")):
-        parser.error("--clocked requires --runtime without hot blocks, or live")
+    if args.clocked and not args.runtime and args.command != "live":
+        parser.error("--clocked requires --runtime or live")
+    if args.clocked and args.hot_blocks and not (args.rom_aot and args.skip_idle):
+        parser.error("clocked hot blocks require --rom-aot and --skip-idle")
     if args.rom_aot and (not args.runtime or args.command == "live"):
         parser.error("--rom-aot requires --runtime and an offline command")
     if args.data_table and args.command != "live":

@@ -132,6 +132,16 @@ The clocked runtime also supports this layout. A write to `$2000–$3FFF` takes 
 
 The guest PC and return addresses stay logical. The controller adds `GbOffset` only for dispatch and reads in the selected ROM window, including DMA. This avoids a 16 KiB copy per switch. `GbMem` retains the initial lower 32 KiB image. The banked project exposes the complete `GbRom` as read-only for the client's pre-command image comparison. The Python bridge passes `-mbc1` to the Go stream client for these images. Rebuild that client before using banked projects.
 
+### Clocked ROM blocks
+
+With `--runtime --clocked --skip-idle --rom-aot --hot-blocks N`, the compiler profiles reset and the supplied inputs. It scores physical ROM addresses by visit count and block length, giving more weight to starts still reachable after charging the preceding candidate's duration. Training produces only a list of entry addresses. The compiler decodes those bytes again from the cartridge and simplifies the same register and bus operations as the normal clocked interpreter. The PLC computes branches, loads and stores from live state.
+
+A block contains up to seven instructions and at most 48 base dots, plus four for a taken conditional jump. It stops at a bank boundary, branch or first store. Stack transfers, HALT, interrupt control and CB operations use the ordinary dispatcher. A potentially split fetch or a bank-zero alias in the upper window keeps its logical PC through the fallback path.
+
+The trained layout uses one `GbEntry` DINT per ROM byte. Bits 0–14 select the normal plan, bits 16–21 hold the worst-case duration and bits 22–30 select the block. Zero means no block. The controller checks the next display and timer transitions before dispatch. A pending interrupt entry, deferred interrupt enable, timer reload, DMA or serial activity also prevents this shortcut. If a guard fails, the low bits still select the original plan. Omit `--hot-blocks` to keep two indices per DINT.
+
+The block charges its actual duration, including the branch outcome. Reads of DIV use each instruction's data tick, including wraparound. A block inside mode 2 scans the covered OAM entries before the final write. The normal bus commits that write, so a bank change or device side effect is visible on the very next fetch. Each completed block consumes one scheduler slot. Guest dots and controller scans are measured separately.
+
 ### Sprite transfers
 
 A direct write to `$FF46` copies 160 bytes from the selected page into object RAM. Supported pages are `$00–$9F` and `$C0–$DF`. The model treats the transfer as atomic. The default controller build compares each byte before writing it and logs only changes in the display packet. Unchanged objects cost no packet entries. Transfers with more changes than the packet can hold use the existing full refresh.

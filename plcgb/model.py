@@ -36,7 +36,10 @@ class Machine:
         rom_aot=False,
         clocked=False,
         skip_idle=False,
+        clock_blocks=(),
     ):
+        if clock_blocks and not (clocked and skip_idle and rom_aot):
+            raise ValueError("clocked blocks require clocked ROM-AOT with idle skipping")
         if skip_idle and not clocked:
             raise ValueError("idle skipping requires clocked execution")
         self.clocked = clocked
@@ -64,8 +67,13 @@ class Machine:
                 from .cycle_eval import compile_step
 
                 banked = len(rom) == 65536
-                self.cycle_step = compile_step(rom_aot, skip_idle, banked)
-                self.actions = cycle.step(rom_aot, skip_idle, banked)
+                blocks = ()
+                if clock_blocks:
+                    from .clockcode import link
+
+                    blocks = link(rom, clock_blocks, self.state)
+                self.cycle_step = compile_step(rom_aot, skip_idle, banked, blocks)
+                self.actions = cycle.step(rom_aot, skip_idle, banked, blocks)
             elif rom_aot:
                 image = romcode.compile_image(rom)
                 self.state.update(image.tables())

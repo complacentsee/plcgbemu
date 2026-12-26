@@ -628,7 +628,7 @@ def tables(rom, rom_aot):
 
 
 @lru_cache(maxsize=1)
-def stack_plan():
+def stack_cases():
     # The return address is fixed after decoding, even when SP aliases IE.
     # Push high then low. RET spends its final cycle loading PC.
     arms = {}
@@ -653,6 +653,12 @@ def stack_plan():
         if op in (d.CALLS | d.RET) - {d.CALL, 0xC9, d.RETI}:
             plan = [Branch(conditions[(op >> 3) & 3], [inc(WAIT, 12), *plan], [S("GbTaken", 0)])]
         arms[op] = plan
+    return arms
+
+
+@lru_cache(maxsize=1)
+def stack_plan():
+    arms = stack_cases()
     return [
         S("GbTaken", 1),
         S("GbStack", 0),
@@ -1115,7 +1121,7 @@ def step(rom_aot=False, skip_idle=False, banked=False, blocks=()):
         S("GbRetire", 0),
         direct_instruction(rom_aot, banked, blocks),
         # 0 needs the device tick. 1 retires one decoded instruction.
-        # 2 already executed a whole block and needs only the bus commit.
+        # 2 executed a group in one clock interval. Only the last write remains.
         Branch(eq("GbRetire", 0), slow, []),
         Branch(eq("GbRetire", 1), retire(port), []),
         commit,

@@ -145,7 +145,7 @@ The Mac one-minute load average was 12–14 at the start, reset and finish. The 
 
 ## Clocked ROM blocks
 
-The [clocked compiler](design.md#clocked-rom-blocks) trained on reset and inputs 1–159 of the same private 64 KiB MBC1 replay. The 128-entry project uses ordinary Structured Text, including the fallback for ROM addresses outside the profile. All execution stays on the controller. The bridge sends one game command at a time and waits for a complete, verified display. The runtime contains no hard-coded game addresses, input predictions or cartridge patches.
+At `46b369b`, the [clocked compiler](design.md#clocked-rom-blocks) trained on reset and inputs 1–159 of the same private 64 KiB MBC1 replay. The 128-entry project uses ordinary Structured Text, including the fallback for ROM addresses outside the profile. All execution stays on the controller. The bridge sends one game command at a time and waits for a complete, verified display. The runtime contains no hard-coded game addresses, input predictions or cartridge patches.
 
 ### Reproducing the comparison
 
@@ -224,6 +224,76 @@ The two movement samples took 51.511 and 51.542 seconds over CIP, with 3,362 and
 Movement throughput improved about 28% over the earlier 1.15 updates/s on hardware. The controller itself accounted for 45.340 and 45.361 seconds, about 88% of bridge time. With zero transport overhead that work would still cap throughput near 1.68 updates/s. Reaching 10 on this L61 would require at least a sixfold reduction in controller time. The emulator cleared 10 completed updates/s on both movement samples, with one sample just below 10 visible changes/s. The physical target remains open.
 
 A separate offline trial executed complete stack transfers directly in ordinary work RAM and high RAM when no device event could intervene. It matched 320 boundaries but only reduced the movement count from 12,321,151 to 12,072,005 statements (2.0%). It has no measured controller gain and remains outside the build.
+
+## Clocked instruction windows
+
+The [128-entry build recipe](#reproducing-the-comparison) now lets the PLC run a mix of trained blocks and ordinary ROM instructions until it reaches the next observable event. A [window](design.md#clocked-rom-blocks) can cover up to 64 guest dots. It stops before an unsafe stack access, a bank change, an interrupt or a possible timer overflow. Only plain RAM writes can be followed immediately by another instruction. The input schedule, 50% system time slice, 128 dispatch slots per scan, buffer format and Go bridge stayed the same as at `46b369b`.
+
+### Work per replay
+
+Compare `--count-ir` on this revision and `46b369b` using the same local cartridge. Reset counts as update zero and both projects trained through update 159. In the table, slots count dispatches in the scheduler and statements count visits to the shared intermediate representation (IR). Elapsed guest time agrees with the four-dot scheduler at all 320 boundaries, along with CPU and device state, memory and raster.
+
+| Updates | Slots before → after | Scans before → after | IR statements before → after |
+|---|---:|---:|---:|
+| Startup 0–83 | 392,061 → 105,202 | 3,112 → 856 | 22,957,672 → 12,392,764 |
+| Movement 84–159 | 212,078 → 107,079 | 1,696 → 871 | 12,321,151 → 9,291,754 |
+| Held out 160–319 | 252,616 → 138,112 | 2,055 → 1,158 | 14,419,302 → 11,036,398 |
+
+Movement still consumed 5,337,024 dots. Scans fell 48.6% from the last trained build and 67.2% from 2,657 at `aec8712`. Grouping takes more work per dispatch. Counting executed IR statements gives a 24.6% reduction from the last trained build. An intermediate version that stopped before all stack operations and every timer transition needed 1,251 scans and 11,159,705 statements. The full window kept the scan savings and removed more of the repeated work.
+
+A diagnostic on the same movement segment counted 4,529,435 executed assignments, down from 5,439,968, and 517,461 divisions, down from 655,862. The counts cover the shared scheduler IR. Studio also generates code for display tracking and scan bookkeeping. The acd_go mint report increased from 8,692 to 11,888 static ST instructions. The reference check found zero dangling pointers, and mint retained 15 unmeasured and 7 unresolved items. These counts are not CP12 execution times.
+
+### Validation beyond the training replay
+
+All 66 selected Mooneye tests and DMG Acid2 passed. Seven homebrews ran 600 measured updates each, with their own first 160 updates including warm-up used for training. All seven passed the clocked comparisons, including elapsed dots and rendering state. The [32 KiB replay](#offline-scheduler-comparison) trained through update 567. It matched all 733 boundaries with the same 51,606,912 guest dots and reduced scans from 6,519 to 3,795.
+
+All seven buffered projects also passed the offline acd_go round trip with zero dangling references. Add `--acd /path/to/acd` to the homebrew command to check generated projects. Static ST size varies by cartridge. The homebrew tests do not establish that each project fits or runs on an L61.
+
+| Homebrew | Scans at `46b369b` | Scans with windows | Compiled ST instructions |
+|---|---:|---:|---:|
+| gb-pong | 1,914 | 1,800 | 9,535 |
+| DMG-Snake | 10,085 | 8,899 | 10,225 |
+| gb-tictactoe | 1,836 | 1,377 | 10,902 |
+| gameboy-helicopter | 3,189 | 2,974 | 10,091 |
+| GB-BUGS | 5,017 | 3,349 | 14,330 |
+| snake-game-gameboy | 4,326 | 4,206 | 8,295 |
+| pocket-patrick | 1,923 | 1,634 | 8,531 |
+| **Total** | **28,290** | **24,239** | — |
+
+A separate 64-entry variant passed the acd_go round trip with zero dangling references. It used 9,640 compiled ST instructions, 18.9% fewer than the 128-entry project. Offline movement required 9,395,144 IR statements, 1.1% more. To reproduce that comparison, use `--hot-blocks 64` in the measurement and build commands. The 64-entry version has no measured L61 timing or memory result.
+
+### Paced emulator with instruction windows
+
+The movement runs bracketed a control run of `46b369b` on temporary, paced 1756-L61/B 20.12.79 instances. The last two rows share one session. The [timing method](#validation-and-timing-method) counts every CIP poll and display read. Times, calls and scans are medians except for the marked percentile.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Windows | 76 | 11 | 63.53 | 87.44 | 82.95 | 21 | 12.361 | 11.711 |
+| Previous control | 76 | 22 | 111.19 | 155.99 | 135.55 | 23 | 7.066 | 6.694 |
+| Windows repeat | 76 | 11 | 104.57 | 153.57 | 127.36 | 22 | 7.340 | 6.953 |
+| Windows long | 236 | 10 | 83.50 | 147.31 | 103.97 | 21 | 10.095 | 7.357 |
+
+The three movement samples used 1,598, 1,828 and 1,758 CIP requests respectively. Mac one-minute load averages changed from 3.57 to 3.63, 3.63 to 4.62 and 4.62 to 6.95. An unrelated build was running during the slower measurements. The emulator used 447,334 of 524,288 user-memory DINTs, up from 380,229. All runs had zero controller faults. The timing spread makes these runs unsuitable for estimating the physical speedup.
+
+### Physical L61 with instruction windows
+
+The 128-entry project ran on the dedicated 1756-L61/B with firmware 20.12.79. Studio 20.01 exported the ACD and the online routines, tags, tables and cartridge matched. A clean rebuild reproduced the tested L5X byte for byte. Both the 160-update and 320-update sessions started from reset. Every completion matched the expected command, input, PC, blocks, scans, display bytes and all 432 raster words.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 11 | 438.42 | 584.99 | 525.10 | 36 | 1.861 | 1.763 |
+| Movement repeat | 76 | 11 | 438.99 | 585.91 | 523.24 | 36 | 1.860 | 1.762 |
+| Long run | 236 | 10 | 378.12 | 572.66 | 448.64 | 32 | 2.492 | 1.816 |
+
+Startup through update 83 took 59.919 and 57.402 seconds over CIP and is excluded from the table. The movement samples took 40.845 and 40.870 seconds including 2,859 and 2,815 CIP requests. Each contained 72 changed screens. The longer run took 94.698 seconds and 7,292 requests. It includes the repeat, 172 changed screens and a stationary stretch. Mac one-minute load averages were 3.58 at the start, 5.81 at reset and 3.55 at the end. Both sessions reported zero major or minor controller faults.
+
+The physical project used 446,172 of 524,288 user-memory DINTs, up 67,105 from `46b369b`, leaving 78,116 free. Check available memory before selecting a budget for another cartridge. A larger window also makes individual scans more expensive. The scan count alone overstates the improvement in runtime.
+
+Movement throughput increased 26% from 1.475 updates/s. Controller time accounted for 34.611 and 34.600 seconds, about 85% of bridge time. Eliminating transport overhead alone would cap this workload near 2.20 updates/s. The hardware goal of 10 updates/s requires at least a 4.55× reduction in controller time, even before allowing time for CIP.
+
+### Remaining dispatch cost
+
+The acd_go lowering for classic CASE labels uses equality comparisons. A separate diagnostic recorded the position of the selected arm at each CASE. Sorting each set of labels by hits during updates 0–159 would reduce the sum of arm positions on unseen updates 160–319 from 2,408,474 to 1,173,719 on the four-bank sample. The same estimate fell 44–82% on the seven homebrews. This only estimates comparisons under a linear search. The [physical selector experiment](#ladder-branch-experiment) found a 4.318 microsecond difference between the first and last of 16 arms. With that slope, the estimated saving here would be roughly 0.36 seconds across 160 updates. The compiler keeps its existing order pending a measured benefit.
 
 ## Runtime divider regression
 

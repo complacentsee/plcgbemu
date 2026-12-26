@@ -136,11 +136,22 @@ The guest PC and return addresses stay logical. The controller adds `GbOffset` o
 
 With `--runtime --clocked --skip-idle --rom-aot --hot-blocks N`, the compiler profiles reset and the supplied inputs. It scores physical ROM addresses by visit count and block length, giving more weight to starts still reachable after charging the preceding candidate's duration. Training produces only a list of entry addresses. The compiler decodes those bytes again from the cartridge and simplifies the same register and bus operations as the normal clocked interpreter. The PLC computes branches, loads and stores from live state.
 
-A block contains up to seven instructions and at most 48 base dots, plus four for a taken conditional jump. It stops at a bank boundary, branch or first store. Stack transfers, HALT, interrupt control and CB operations use the ordinary dispatcher. A potentially split fetch or a bank-zero alias in the upper window keeps its logical PC through the fallback path.
+A trained block contains up to seven instructions and at most 48 base dots, plus four for a taken conditional jump. A branch, stack operation, bank boundary or store ends the straight-line code. At runtime the PLC can combine these blocks with single instructions from other ROM addresses in a **window of at most 64 dots**. That limit bounds the loop to 16 instructions even when the LCD and timer are disabled. One window consumes one scheduler slot.
 
-The trained layout uses one `GbEntry` DINT per ROM byte. Bits 0–14 select the normal plan, bits 16–21 hold the worst-case duration and bits 22–30 select the block. Zero means no block. The controller checks the next display and timer transitions before dispatch. A pending interrupt entry, deferred interrupt enable, timer reload, DMA or serial activity also prevents this shortcut. If a guard fails, the low bits still select the original plan. Omit `--hot-blocks` to keep two indices per DINT.
+The trained layout uses one `GbEntry` DINT per physical ROM byte. Omit `--hot-blocks` to keep the original two plan indices per DINT.
 
-The block charges its actual duration, including the branch outcome. Reads of DIV use each instruction's data tick, including wraparound. A block inside mode 2 scans the covered OAM entries before the final write. The normal bus commits that write, so a bank change or device side effect is visible on the very next fetch. Each completed block consumes one scheduler slot. Guest dots and controller scans are measured separately.
+| Bits | Meaning |
+|---|---|
+| 0–14 | Original single-instruction plan for the fallback and immediate operands |
+| 15 | Set for a trained block |
+| 16–21 | Worst-case dots. Zero stops the loop before the instruction |
+| 22–30 | Block number for trained entries. Otherwise bits 22–29 hold the opcode and bit 30 requires a stack check |
+
+At each entry the PLC computes the remaining time before the next display event or LCD-off yield. It stops before dot 80, the drawing transition, HBlank and the scanline boundary. The first tick of each scanline remains separate. During mode 2 it searches all covered OAM entries before the last write. Timers whose selected divider bit can change twice in 64 dots, or whose next increment could overflow, also limit the window to before the next transition. Otherwise the PLC can account for one falling edge at the end. Reads of DIV and TIMA inside the window sample the value at each instruction’s data tick, including divider wraparound.
+
+The PLC reserves the worst-case duration before executing an instruction and charges the actual branch outcome. It checks the destination PC and mapping again on each iteration. If the next instruction cannot fit, it leaves it for the next dispatch. When the first instruction cannot fit, the original plan handles it. A possible split fetch or a bank-zero alias in the upper window uses the normal logical PC. Pending interrupt entry, deferred interrupt enable, timer reload, DMA and serial activity prevent grouping. HALT, interrupt control, CB operations and two-byte SP stores stay on the ordinary path.
+
+Only a write to plain work RAM or high RAM can precede another instruction in the same window. A guarded stack transfer requires room for both bytes in ordinary RAM. A pending store is committed before the next admitted instruction. The normal bus always handles the final write, so changes to banking, I/O, OAM or display memory take effect before another fetch. Guest elapsed time and controller scans are measured separately.
 
 ### Sprite transfers
 

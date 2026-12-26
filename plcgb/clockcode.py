@@ -1,4 +1,9 @@
-"""Prelink short ROM sequences for quiet intervals of the clocked scheduler."""
+"""Execute ROM instructions up to the next observable clock boundary.
+
+Each window can mix translated blocks and single instructions. The first
+instruction that would leave the window runs on the normal scheduler if
+there is no room at the next dispatch either.
+"""
 
 from collections import Counter
 from functools import partial
@@ -8,18 +13,27 @@ from . import decode as d
 from . import runtime as rt
 from .aot import writes
 from .compiler import high, mask
-from .ir import Branch
+from .ir import Branch, While
 from .ir import Expr as E
 from .ir import Store as S
 from .optimize import simplify
 
-# Stop before operations with an intermediate bus access, deferred interrupt
-# effects, HALT, or a second opcode. A normal branch or store ends a block.
-STOP = (
-    d.POP | d.PUSH | d.CALLS | d.RST | d.RET | {0xF1, 0xF5, 0xFB, 0xF3, 0x76, 0xCB, 8}
-)
 MAX_BLOCKS = 256
 CONDITIONAL = (d.JP | d.JR) - {0xC3, 0x18}
+# Even with the LCD and timer disabled, bound each dispatch to at most
+# sixteen instructions. A fast window crosses at most one timer transition.
+WINDOW = 64
+# EI, DI, HALT, CB, LD (a16),SP and RETI use the ordinary scheduler.
+BARRIER = {0xFB, 0xF3, 0x76, 0xCB, 8, d.RETI}
+PAIR = (d.POP | d.PUSH | d.CALLS | d.RST | d.RET | {0xF1, 0xF5}) - BARRIER
+# Paired accesses are legal only after checking SP at runtime. End
+# translated blocks before them so a preceding op can still change SP.
+STOP = BARRIER | PAIR
+CONDITIONAL_PAIR = (d.CALLS | d.RET) - {d.CALL, 0xC9, d.RETI}
+TRAINED = 1 << 15
+STACK = 1 << 30
+SPAN_MASK = 0x3F0000
+ID_MASK = 0x7FC00000
 
 
 def decode(rom, start):
@@ -52,13 +66,31 @@ def decode(rom, start):
         pos = end
 
 
+def falling_edge(phase):
+    return c.both(c.ne("GbClockHigh", 0), c.eq(mask(phase, "GbTimerBit"), 0))
+
+
 def read(offset, *, port, when):
-    # All bus reads occur in one stable display and timer interval. DIV
-    # can still change at any 256-dot boundary, even with TAC disabled.
+    # The divider and timer have not yet been committed. Sample them
+    # at the data tick of this load, including earlier instructions.
+    tick = E("+", E("+", c.DIV, "GbStride"), when)
     return [
         *port(offset),
-        Branch(c.eq(rt.ADDR, 0xFF04), [S(c.DATA, high(E("+", c.DIV, when)))], []),
+        Branch(
+            c.eq(rt.ADDR, 0xFF05), [Branch(falling_edge(tick), [c.inc(c.DATA)], [])], []
+        ),
+        Branch(c.eq(rt.ADDR, 0xFF04), [S(c.DATA, high(tick))], []),
     ]
+
+
+def actions(op, port, dots):
+    ops = c.operation(op, partial(read, port=port, when=dots))
+    if op not in CONDITIONAL:
+        return ops
+    # Guard for a taken branch and return its last tick when untaken.
+    (cond,) = ops
+    assert cond.yes[0] == rt.tick(4) and not cond.no
+    return [Branch(cond.cond, cond.yes[1:], [c.inc("GbSpan", -4)])]
 
 
 def body(block, banked):
@@ -66,22 +98,16 @@ def body(block, banked):
     for pos, op, arg, dots in block:
         pc = pos if pos < 32768 else d.BANK + pos % d.BANK
         port = c.bank_port if banked else c.read_port
-        actions = c.operation(op, partial(read, port=port, when=dots))
-        if op in CONDITIONAL:
-            # Guard for the taken branch, give back the final tick if not taken.
-            (cond,) = actions
-            assert cond.yes[0] == rt.tick(4) and not cond.no
-            actions = [Branch(cond.cond, cond.yes[1:], [c.inc("GbSpan", -4)])]
         ops.extend(
             [
                 S(c.OP, op),
                 S(c.LO, arg & 255),
                 S(c.WORD, arg),
                 S(c.PC, pc + rt.SIZES[op]),
-                *actions,
+                *actions(op, port, dots),
             ]
         )
-    ops.extend([S("GbCost", c.descriptor(op) >> 24), S("GbTaken", 1), S("GbStack", 0)])
+    ops.append(S("GbCost", c.descriptor(op) >> 24))
     if banked:
         ops.append(S("GbDispatch", pos))
     return simplify(ops)
@@ -166,17 +192,84 @@ def link(rom, starts, image):
         if not block:
             raise ValueError("not a clocked block entry")
         blocks.append(block)
-    image["GbEntry"] = table(image["GbEntry"], blocks)
+    image["GbEntry"] = table(image["GbEntry"], blocks, rom)
     return tuple(blocks)
 
 
-def table(packed, blocks):
+def stack(op):
+    """Execute a complete pair in plain RAM, with the normal stack latches."""
+    plan = c.stack_cases()[op]
+    if op in CONDITIONAL_PAIR:
+        (cond,) = plan
+        # Conditional calls and returns already reserved the extra
+        # twelve dots. Do not also add them to the ordinary WAIT latch.
+        assert cond.yes[0] == c.inc(c.WAIT, 12)
+        plan = cond.yes[1:]
+    word = "GbStackWord"
+    if op in d.RET | d.POP | {0xF1}:
+        operation = [
+            S(word, c.mem(c.SP)),
+            c.inc(c.SP),
+            S(rt.ADDR, c.SP),
+            S(c.DATA, c.mem(c.SP)),
+            c.inc(word, E("*", c.DATA, 256)),
+            c.inc(c.SP),
+            S("GbFetch", 0 if op in d.RET else 4),
+        ]
+    else:
+        operation = [
+            c.inc(c.SP, -1),
+            S(c.mem(c.SP), high(word)),
+            c.inc(c.SP, -1),
+            S(c.WRITE, c.SP),
+            S(c.DATA, mask(word)),
+        ]
+    pair = [*plan, *operation, *c.operation(op, c.read_port)]
+    if op in CONDITIONAL_PAIR:
+        pair = [Branch(cond.cond, pair, [S("GbTaken", 0), c.inc("GbSpan", -12)])]
+    return simplify(pair)
+
+
+def table(packed, blocks, rom):
+    """Keep the single-plan fallback in bits 0–14 for every physical PC.
+
+    Bit 15 marks a trained entry. Bits 16–21 reserve its worst-case dots.
+    Bits 22–30 select the block, or encode an ordinary opcode in 22–29
+    with a stack guard flag in bit 30. Zero duration ends a window.
+    """
     result = [word >> shift & 32767 for word in packed for shift in (0, 16)]
+    for i, op in enumerate(rom):
+        if i % d.BANK >= d.BANK - 2 or op not in rt.SIZES or op in BARRIER:
+            continue
+        span = rt.clocks(op) + (
+            4 if op in CONDITIONAL else 12 if op in CONDITIONAL_PAIR else 0
+        )
+        result[i] |= (op << 22) | (span << 16) | (STACK if op in PAIR else 0)
     for i, block in enumerate(blocks, 1):
-        # Low 15 bits are the original plan. Six bits hold the duration,
-        # nine bits select a specialized body. No sign-bit arithmetic.
-        result[block[0][0]] |= (i << 22) | (block[-1][-1] << 16)
+        pos = block[0][0]
+        result[pos] = (
+            (result[pos] & 32767) | TRAINED | (i << 22) | (block[-1][-1] << 16)
+        )
     return result
+
+
+def ordinary(banked):
+    """Use the same register and bus operations for untrained addresses."""
+    groups = {}
+    port = c.bank_port if banked else c.read_port
+    for op in sorted(rt.SIZES.keys() - BARRIER):
+        ops = stack(op) if op in PAIR else actions(op, port, rt.clocks(op))
+        groups.setdefault(op & 240, {})[op] = [
+            S("GbCost", c.descriptor(op) >> 24),
+            c.inc(c.PC, rt.SIZES[op]),
+            *ops,
+        ]
+    return [
+        S(c.OP, mask("GbCost")),
+        S(c.WORD, mask(E("table", mask("GbCode", 32767), "GbPlan"), 65535)),
+        S(c.LO, mask(c.WORD)),
+        rt.Case(mask(c.OP, 240), {n: [rt.Case(c.OP, g)] for n, g in groups.items()}),
+    ]
 
 
 def select(blocks, banked):
@@ -191,44 +284,126 @@ def select(blocks, banked):
     return tree([(i, body(block, banked)) for i, block in enumerate(blocks, 1)])
 
 
-def attempt(blocks, banked):
-    span = "GbSpan"
-    end = E("+", c.DOT, span)
-    stable = c.both(E("<", end, 456), c.either(c.ne(c.MODE, 3), E("<", end, "GbBlank")))
-    timer = c.either(c.eq("GbTimerBit", 0), E("<", span, c.timer_limit()))
-    # When MBC1 aliases bank 0 into the upper window a block compiled
-    # with a low logical PC would have the wrong next PC.
-    early = c.both(E(">", c.DOT, 0), E("<", end, 80))
-    stable = c.either(early, c.both(E(">", c.DOT, 83), stable))
-    ready = c.eq("GbEnable", 0)
-    if banked:
-        ready = c.both(ready, c.either(E("<", c.PC, d.BANK), E(">", "GbOffset", -1)))
-    # Never cross dot 80 (the VRAM read lock changes), 84 (drawing),
-    # HBlank or the line end. Mode 2 consumes the original OAM before
-    # the final store. A pending EI must complete one instruction alone.
-    complete = [
-        S("GbCost", E("/", mask("GbCost", 0x7FC00000), 4194304)),
-        select(blocks, banked),
-        S("GbStride", span),
-        S(c.DIV, mask(E("+", c.DIV, span), 65535)),
-        S(c.mem(0xFF04), high(c.DIV)),
-        c.inc(c.DOT, span),
-        c.inc("GbFrameDots", span),
+def time_limit(room):
+    timer = c.timer_limit()
+    # Room is an exclusive limit. Stop before mode 3, HBlank,
+    # the line boundary, or the LCD-off yield. At dot 80 reads
+    # already have a different visibility rule. Keep dot 0 for STAT.
+    # Fast timers and possible overflows also stop at the next tap.
+    short_timer = c.either(E("<", "GbTimerBit", WINDOW), c.eq(c.TIMA, 255))
+    stop_at_tap = c.both(c.ne("GbTimerBit", 0), short_timer)
+    return [
+        S(room, E("-", 456, c.DOT)),
         Branch(
-            c.both(E("<", c.DOT, 80), E("<", c.LINE, 144)),
-            c.scan_objects("GbStride"),
+            E("<", c.DOT, 84),
+            [S(room, E("-", 80, c.DOT))],
+            [Branch(c.eq(c.MODE, 3), [S(room, E("-", "GbBlank", c.DOT))], [])],
+        ),
+        Branch(c.eq(mask(c.LCD, 128), 0), [S(room, E("-", 70224, "GbFrameDots"))], []),
+        Branch(c.both(stop_at_tap, E("<", timer, room)), [S(room, timer)], []),
+        Branch(E(">", room, WINDOW + 1), [S(room, WINDOW + 1)], []),
+    ]
+
+
+def advance_clocks(stride):
+    """Account for the group's timer transition and intervening OAM search."""
+    return [
+        S(c.DIV, mask(E("+", c.DIV, stride), 65535)),
+        S(c.mem(0xFF04), high(c.DIV)),
+        Branch(
+            c.ne("GbTimerBit", 0),
+            [
+                Branch(falling_edge(c.DIV), [c.inc(c.TIMA)], []),
+                S("GbClockHigh", mask(c.DIV, "GbTimerBit")),
+            ],
+            [],
+        ),
+        c.inc("GbFrameDots", stride),
+        Branch(
+            c.ne(mask(c.LCD, 128), 0),
+            [
+                c.inc(c.DOT, stride),
+                Branch(
+                    c.both(E("<", c.DOT, 80), E("<", c.LINE, 144)),
+                    c.scan_objects(stride),
+                    [],
+                ),
+            ],
             [],
         ),
         S("GbRetire", 2),
     ]
-    # The caller already checked pending IRQs, DMA, serial transfer,
-    # reload, HALT, the HALT bug and the late HBlank latch. Only the
-    # final instruction can write, via the ordinary post-clock bus.
-    return Branch(
-        E(">", "GbCost", 65535),
-        [
-            S(span, E("/", mask("GbCost", 0x3F0000), 65536)),
-            Branch(c.both(ready, c.both(stable, timer)), complete, []),
-        ],
-        [],
+
+
+def attempt(blocks, banked):
+    """Run complete instructions and commit the device clocks once."""
+
+    span = "GbSpan"
+    room = "GbRoom"
+    code = "GbCode"
+    stride = "GbStride"
+    pos = "GbPhysical" if banked else c.PC
+    ready = c.both(
+        c.eq("GbEnable", 0), c.either(c.ne(c.DOT, 0), c.eq(mask(c.LCD, 128), 0))
     )
+    if banked:
+        # A branch may reach the upper window even if we start in
+        # the fixed bank. A bank-zero alias needs a different logical PC.
+        ready = c.both(ready, E(">", "GbOffset", -1))
+    # Check both directions before any push or pop. Avoid echo,
+    # IE, the I/O page and pairs that straddle a memory region.
+    plain = c.either(rt.within(c.SP, 0xC002, 0xDFFF), rt.within(c.SP, 0xFF82, 0xFFFE))
+    next_fetch = [
+        *(
+            [S(pos, c.PC), Branch(E(">", c.PC, 16383), [c.inc(pos, "GbOffset")], [])]
+            if banked
+            else []
+        ),
+        S(code, E("table", pos, "GbEntry")),
+        S(span, E("/", mask(code, SPAN_MASK), 65536)),
+    ]
+    plain_store = c.either(
+        rt.within(c.WRITE, 0xC000, 0xE000), rt.within(c.WRITE, 0xFF80, 0xFFFF)
+    )
+    # Only an ordinary RAM store can precede another instruction.
+    # Keep it pending until the successor is admitted. If the group
+    # ends, the original bus path performs the last write exactly once.
+    step = [
+        Branch(c.ne(c.WRITE, 0), [S(c.mem(c.WRITE), c.DATA), S(c.WRITE, 0)], []),
+        S("GbStack", 0),
+        S("GbTaken", 1),
+        S("GbCost", E("/", mask(code, ID_MASK), 4194304)),
+        Branch(
+            c.ne(mask(code, TRAINED), 0), [select(blocks, banked)], ordinary(banked)
+        ),
+        c.inc(stride, span),
+        S(room, E("-", room, span)),
+        Branch(
+            c.both(
+                c.either(c.eq(c.WRITE, 0), plain_store),
+                c.both(E("<", c.PC, 32766), E(">", room, 4)),
+            ),
+            next_fetch,
+            [S(span, 0)],
+        ),
+    ]
+    advance = [
+        Branch(
+            c.either(c.ne(mask(code, STACK | TRAINED), STACK), plain),
+            step,
+            [S(span, 0)],
+        )
+    ]
+    start = [
+        *time_limit(room),
+        S(code, "GbCost"),
+        S(span, E("/", mask(code, SPAN_MASK), 65536)),
+        S(stride, 0),
+        While(c.both(c.ne(span, 0), E("<", span, room)), advance),
+        Branch(
+            c.ne(stride, 0),
+            advance_clocks(stride),
+            [S(stride, 4)],
+        ),
+    ]
+    return Branch(c.both(E(">", "GbCost", 65535), ready), start, [])

@@ -39,9 +39,10 @@ class ClockCodeTests(unittest.TestCase):
         return fast
 
     def test_branch_latency_and_condition_flags(self):
-        rom = cartridge("05 20 fd")
+        rom = cartridge("05 20 fd 76")
         for b, dots, pc in ((2, 16, 256), (1, 12, 259)):
-            m = self.compare(rom, GbB=b)
+            # Leave room for exactly one branch before HBlank.
+            m = self.compare(rom, GbB=b, GbDot=232)
             self.assertEqual((m.state["GbStride"], m.state["GbPC"]), (dots, pc))
         # A possible taken jump would reach HBlank. Keep even an untaken
         # branch on the normal path until its outcome is known.
@@ -53,7 +54,12 @@ class ClockCodeTests(unittest.TestCase):
         m = self.compare(rom, start=0x8100, pc=0x4100, GbOffset=16384)
         self.assertEqual(m.state["GbA"], 34)
         self.assertEqual(m.state["GbPC"], 0x4102)
-        self.compare(rom, start=0x8100, pc=0x4100, GbOffset=0, compiled=False)
+        # The same logical address in another bank has no trained
+        # entry. An ordinary window must use its own operand there.
+        rom[0x4100:0x4103] = bytes.fromhex("3e 33 76")
+        other = self.compare(rom, start=0x8100, pc=0x4100, GbOffset=0)
+        self.assertEqual(other.state["GbA"], 51)
+        self.assertFalse(other.state["GbEntry"][0x4100] & clockcode.TRAINED)
         m = self.compare(rom, pc=0x4100, GbOffset=-16384, compiled=False)
         self.assertEqual((m.state["GbA"], m.state["GbPC"]), (17, 0x4102))
         for edge in (0x3FFE, 0x3FFF, 0x7FFE, 0x7FFF, 0xFFFE):
@@ -106,6 +112,60 @@ class ClockCodeTests(unittest.TestCase):
         m = self.compare(rom, setup=setup, GbDot=4, GbMode=2)
         self.assertEqual(m.state["GbSprites"], 1)
         self.assertEqual(m.mem[0xFE08], 21)
+
+    def test_bounded_loop_and_window_tail(self):
+        m = self.compare(cartridge("05 20 fd 76"), GbB=9)
+        self.assertEqual((m.state["GbStride"], m.state["GbB"]), (64, 5))
+        self.assertEqual(m.state["GbPC"], 256)
+        # A write to WRAM is visible to the next instruction in the
+        # same group, while the I/O store at the end goes via the bus.
+        m = self.compare(cartridge("77 7e 3c e0 42 3c 76"), GbH=192, GbL=0, GbA=7)
+        self.assertEqual((m.mem[0xC000], m.mem[0xFF42], m.state["GbA"]), (7, 8, 8))
+
+    def test_timed_loads_across_timer_transition(self):
+        def init(m):
+            m.mem[0xFF05] = 23
+
+        rom = cartridge("f0 05 47 f0 05 76")
+        m = self.compare(
+            rom, GbPhase=65516, GbClockHigh=128, GbTimerBit=128, setup=init
+        )
+        self.assertEqual((m.state["GbB"], m.state["GbA"], m.mem[0xFF05]), (23, 24, 24))
+
+        def overflow(m):
+            m.mem[0xFF05] = 255
+
+        self.compare(
+            rom,
+            GbPhase=65516,
+            GbClockHigh=128,
+            GbTimerBit=128,
+            setup=overflow,
+            compiled=False,
+        )
+
+    def test_stack_transfers_inside_window(self):
+        rom = cartridge("00 cd 10 01 76")
+        rom[0x110:0x112] = bytes.fromhex("04 c9")
+        for sp in (0xC200, 0xFFFC):
+            m = self.compare(rom, GbSP=sp, GbB=8)
+            self.assertEqual(
+                (m.state["GbPC"], m.state["GbB"], m.state["GbSP"]), (260, 9, sp)
+            )
+            self.assertEqual(m.mem[sp - 2 : sp], bytes([4, 1]))
+        for sp in (0xC001, 0xFF81, 0xFFFF):
+            m = self.compare(rom, GbSP=sp)
+            self.assertEqual((m.state["GbPC"], m.state["GbSP"]), (257, sp))
+
+    def test_lcd_off_clock_and_request_limit(self):
+        def off(m):
+            m.mem[0xFF40] = 0
+            m.state.update(GbLine=0, GbMode=0, GbDot=0)
+
+        rom = cartridge("00 00 00 76")
+        m = self.compare(rom, setup=off, GbFrameDots=70000)
+        self.assertEqual((m.state["GbDot"], m.state["GbFrameDots"]), (0, 70012))
+        self.compare(rom, setup=off, GbFrameDots=70212, compiled=False)
 
     def test_profile_round_trip_and_held_out_replay(self):
         rom = cartridge("04 18 fd")

@@ -145,11 +145,16 @@ The trained layout uses one `GbEntry` DINT per physical ROM byte. Omit `--hot-bl
 | 0–14 | Original single-instruction plan for the fallback and immediate operands |
 | 15 | Set for a trained block |
 | 16–21 | Worst-case dots. Zero stops the loop before the instruction |
-| 22–30 | Block number for trained entries. Otherwise bits 22–29 hold the opcode and bit 30 requires a stack check |
+| 22–29 | Zero-based block number or ordinary opcode |
+| 30 | Set for an ordinary opcode that requires a stack check |
+
+The generated comparisons use the selector in its original bit position. The window budget, elapsed time and branch adjustments also keep the duration field's scale of 65,536 units per dot. Only an in-window timer read or the final clock update needs to divide. All quotients are exact on Logix. At most 65 dots of budget fit in 4,259,840 units.
+
+The PLC keeps the last decoded plan throughout the window. An ordinary instruction loads just the immediate operand it needs. A trained block embeds its final plan as a constant. On exit the dispatcher restores the opcode, both operand latches, cost and stack flags of the last instruction executed, even if it already looked up a successor.
 
 At each entry the PLC computes the remaining time before the next display event or LCD-off yield. It stops before dot 80, the drawing transition, HBlank and the scanline boundary. The first tick of each scanline remains separate. During mode 2 it searches all covered OAM entries before the last write. Timers whose selected divider bit can change twice in 64 dots, or whose next increment could overflow, also limit the window to before the next transition. Otherwise the PLC can account for one falling edge at the end. Reads of DIV and TIMA inside the window sample the value at each instruction’s data tick, including divider wraparound.
 
-The PLC reserves the worst-case duration before executing an instruction and charges the actual branch outcome. It checks the destination PC and mapping again on each iteration. If the next instruction cannot fit, it leaves it for the next dispatch. When the first instruction cannot fit, the original plan handles it. A possible split fetch or a bank-zero alias in the upper window uses the normal logical PC. Pending interrupt entry, deferred interrupt enable, timer reload, DMA and serial activity prevent grouping. HALT, interrupt control, CB operations and two-byte SP stores stay on the ordinary path.
+The PLC reserves the worst-case duration before executing an instruction and charges the actual branch outcome. It checks the destination PC and mapping again on each iteration. If the next instruction cannot fit, it leaves it for the next dispatch. When the first instruction cannot fit, the original plan handles it. A possible split fetch or a bank-zero alias in the upper window uses the normal logical PC. Pending interrupt entry, deferred interrupt enable, timer reload, DMA and serial activity prevent grouping. Trained blocks can include register-only CB operations. The compiler resolves the register and operation in advance using the shared decoder. CB operations through HL, untrained CB entries, HALT, interrupt control and two-byte SP stores stay on the ordinary path. An instruction fetch entirely within high RAM bypasses bank and OAM checks, including during DMA. A fetch with the HALT bug or one crossing a region boundary still goes through the mapped bus.
 
 Only a write to plain work RAM or high RAM can precede another instruction in the same window. A guarded stack transfer requires room for both bytes in ordinary RAM. A pending store is committed before the next admitted instruction. The normal bus always handles the final write, so changes to banking, I/O, OAM or display memory take effect before another fetch. Guest elapsed time and controller scans are measured separately.
 
@@ -249,7 +254,7 @@ This table holds references to the existing change packet. The PLC still records
 
 ### Buffered display pages
 
-Use `--buffered` on both `build` and `live`. The compiler replaces the write log with protocol 47002. The PLC still owns all guest state. A DMA instruction uses one bounded `COP` of 160 DINTs after the usual bus checks. Ordinary stores only need to track writes to tile graphics and the two background maps. Each region uses its last writing command as its revision. Revisions persist across clean updates and are cleared on reset.
+Use `--buffered` on both `build` and `live`. The compiler replaces the write log with protocol 47002. The PLC still owns all guest state. The frame-based runtime uses one bounded `COP` of 160 DINTs for DMA after the usual bus checks. The clocked runtime transfers one byte per machine cycle after startup. Ordinary stores only need to track writes to tile graphics and the two background maps. Each region uses its last writing command as its revision. Revisions persist across clean updates and are cleared on reset.
 
 The PLC selects one half of `GbVideo[210]` with bit 8 of the command. It clears the two publication markers before executing and sets the leading marker last. All offsets below are DINTs relative to the start of that page.
 
@@ -265,6 +270,10 @@ The PLC selects one half of `GbVideo[210]` with bit 8 of the command. It clears 
 The primary CIP connection writes commands and cycles between two registered page tables. Each poll includes the command guard. The PLC packs each 1,024-byte map into its half of `GbMaps[512]` on first publication and after a write. For each changed map, two additional readers fetch the remaining 232 DINTs in parallel. Each has a registered 116-DINT range per map and checks `GbDone` in the same reply. The client verifies all six tables against ordinary reads before sending input. It services idle connections during polling and releases all tables on shutdown.
 
 On attach, reset or a tile revision change the bridge reads all 6,144 tile bytes. It checks ownership, completion and faults again after any additional reads. The maps are shared, so the bridge finishes those reads before issuing the next command. Only the poll and reader maintenance overlap guest execution. There is no speculative input. A typical steady update needs a command write and one successful page poll. Retries, keepalives, resets and refreshes add requests.
+
+Clocked buffered sessions also transfer the entire 432-DINT raster on every completion. Each map reader takes two consecutive 108-DINT chunks, with the two connections running in parallel. The bridge joins both readers, then reads `GbFault`, `GbReady`, `GbCommand` and `GbDone` in one CIP Multiple Service Packet. A failed read or an unexpected value stops the stream. No additional connection is needed.
+
+For these sessions the first poll delay is the greater of the normal adaptive delay and 75% of the shorter of the last two PLC times, capped at 300 ms. A full refresh clears the prediction. The PLC still receives one input per update, and the bridge waits for both publication markers and the final guard before releasing the picture.
 
 The bridge reconstructs all 8,358 display bytes, including the inactive map. The monitor counts changed bytes in the maps, sprites and registers between snapshots. A full refresh is labeled separately. The Python renderer reuses the previous image only when the entire encoded display matches exactly. Each response still carries fresh timing and input telemetry.
 

@@ -231,7 +231,7 @@ The [128-entry build recipe](#reproducing-the-comparison) now lets the PLC run a
 
 ### Work per replay
 
-Compare `--count-ir` on this revision and `46b369b` using the same local cartridge. Reset counts as update zero and both projects trained through update 159. In the table, slots count dispatches in the scheduler and statements count visits to the shared intermediate representation (IR). Elapsed guest time agrees with the four-dot scheduler at all 320 boundaries, along with CPU and device state, memory and raster.
+Compare `--count-ir` on `c7e1f65` and `46b369b` using the same local cartridge. Reset counts as update zero and both projects trained through update 159. In the table, slots count dispatches in the scheduler and statements count visits to the shared intermediate representation (IR). Elapsed guest time agrees with the four-dot scheduler at all 320 boundaries, along with CPU and device state, memory and raster.
 
 | Updates | Slots before → after | Scans before → after | IR statements before → after |
 |---|---:|---:|---:|
@@ -294,6 +294,53 @@ Movement throughput increased 26% from 1.475 updates/s. Controller time accounte
 ### Remaining dispatch cost
 
 The acd_go lowering for classic CASE labels uses equality comparisons. A separate diagnostic recorded the position of the selected arm at each CASE. Sorting each set of labels by hits during updates 0–159 would reduce the sum of arm positions on unseen updates 160–319 from 2,408,474 to 1,173,719 on the four-bank sample. The same estimate fell 44–82% on the seven homebrews. This only estimates comparisons under a linear search. The [physical selector experiment](#ladder-branch-experiment) found a 4.318 microsecond difference between the first and last of 16 arms. With that slope, the estimated saving here would be roughly 0.36 seconds across 160 updates. The compiler keeps its existing order pending a measured benefit.
+
+## Packed instruction dispatch and buffered raster reads
+
+The scheduler keeps the opcode selector and duration in their packed bit positions inside each execution window. It restores the final instruction's decode latches once, specializes register-only CB instructions at trained addresses and uses shorter paths for plain RAM writes and high-RAM fetches. The clocked buffered client now shares the raster between the two existing map readers. It checks readiness, faults, ownership and completion with one Multiple Service Packet. Longer updates can wait up to 300 ms before the first poll.
+
+Use the same [128-entry build and replay](#reproducing-the-comparison) on this revision and `c7e1f65`. Rebuild the Go bridge for each checkout. Count only new completed guest commands, including the full CIP transfer in the elapsed time. The changes column counts only pictures that differ from the immediately preceding picture. The movement interval contains 72 changes in 76 commands. The longer interval contains 172 changes in 236 commands, including the movement interval. The quieter part of that interval increases throughput.
+
+### Offline comparison
+
+| Updates | Slots before → after | Scans before → after | IR statements before → after |
+|---|---:|---:|---:|
+| Startup 0–83 | 105,202 → 104,515 | 856 → 852 | 12,392,764 → 11,538,126 |
+| Movement 84–159 | 107,079 → 105,504 | 871 → 859 | 9,291,754 → 8,904,525 |
+| Held out 160–319 | 138,112 → 136,936 | 1,158 → 1,150 | 11,036,398 → 10,560,909 |
+| Separate 32 KiB replay 0–732 | 443,199 → 441,137 | 3,795 → 3,769 | 32,361,034 → 30,781,326 |
+
+The movement interval still took 5,337,024 guest dots. Diagnostic counts for the shared scheduler fell from 517,461 to 352,712 divisions and from 4,529,435 to 4,264,070 assignments. These measure executed model operations. The acd_go compiler separately reported 11,481 static ST instructions. A trial that shortened the final instruction stride at display events saved just 3,827 statements across the 76 movement updates while increasing divisions. It was left out.
+
+Both cartridges matched the four-dot reference for guest time, CPU and device state, memory and raster at every boundary. The synthetic tests cover every CB operand, including stops before memory operands, and all 256 block selectors. All 66 selected Mooneye tests and DMG Acid2 passed. Seven homebrew replays matched at 600 measured boundaries each. All seven buffered homebrew projects passed the acd_go round trip with zero dangling references.
+
+### Paced emulator with packed dispatch
+
+Studio 20.01 opened and exported the generated project. Both runs used a fresh temporary 1756-L61 running firmware 20.12.79. PLC and bridge times are milliseconds, with medians for all columns except p95, rates and input counts.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 11 | 66.58 | 83.10 | 74.85 | 14 | 13.124 | 12.433 |
+| Movement repeat | 76 | 11 | 59.91 | 79.84 | 69.89 | 13 | 14.090 | 13.348 |
+| Long run | 236 | 10 | 51.19 | 76.58 | 59.31 | 11 | 19.092 | 13.914 |
+
+The samples used 1,105, 1,085 and 2,690 CIP requests in 5.791, 5.394 and 12.361 seconds. The earlier paced repeat at `aec8712` delivered 3.40 movement updates/s. Mac one-minute load averages fell from 38.99 to 23.93 and 23.93 to 16.02 following a separate build. The difference between runs is sensitive to host scheduling. The emulator used 448,968 of 524,288 user-memory DINTs and reported zero major or minor faults. All 480 commands, PCs, block counts, scans, display bytes and raster values matched the model.
+
+### Physical L61 with packed dispatch
+
+The dedicated 1756-L61/B running 20.12.79 used the same generated project as the emulator. A clean rebuild reproduced the L5X byte for byte. The online export matched the expected routines, cartridge, table data and tag layout. Both runs started from reset. Startup through update 83 took 53.868 and 51.804 seconds over CIP and is excluded below.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 11 | 415.22 | 556.76 | 476.78 | 20 | 2.034 | 1.926 |
+| Movement repeat | 76 | 11 | 416.82 | 555.85 | 471.50 | 20.5 | 2.054 | 1.946 |
+| Long run | 236 | 10 | 360.43 | 543.31 | 409.26 | 18 | 2.836 | 2.067 |
+
+The 76-command samples took 37.374 and 36.993 seconds including transport. Throughput increased 9.3% and 10.5% from `c7e1f65`. CIP request counts fell from 2,859 and 2,815 to 1,552 and 1,595. The long run took 83.222 seconds including 4,007 requests. The 160 commands after the training interval took 46.229 seconds, down from 53.828. Mac one-minute load averages were 22.65, 59.67 and 13.25 before, between and after the runs. The PLC ran the guest and the Mac hosted the client and independent comparison.
+
+All 480 completions matched the model on command, PC, blocks, scans, display and raster. The command, PC and screen hashes also matched the previous build. Both memory checks showed 447,806 of 524,288 user-memory DINTs occupied, up 1,634, with zero major or minor faults.
+
+Controller execution took 32.885 and 32.901 seconds for the movement segment, down from 34.611 and 34.600. With zero transport time this workload would still top out at 2.31 updates/s. Reaching 10 updates/s requires cutting average PLC time from about 433 ms to below 100 ms, allowing additional time for the bridge. The 20 updates/s stretch target leaves less than 50 ms per command.
 
 ## Runtime divider regression
 

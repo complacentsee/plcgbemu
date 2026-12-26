@@ -167,6 +167,68 @@ class ClockCodeTests(unittest.TestCase):
         self.assertEqual((m.state["GbDot"], m.state["GbFrameDots"]), (0, 70012))
         self.compare(rom, setup=off, GbFrameDots=70212, compiled=False)
 
+    def test_cb_registers_and_full_selector_range(self):
+        # One entry per possible CB operand. A leading NOP gives even
+        # memory operations a valid entry and tests the barrier before HL.
+        rom = cartridge()
+        starts = tuple(range(0x8000, 0x8400, 4))
+        for code, pos in enumerate(starts):
+            rom[pos : pos + 4] = bytes((0, 0xCB, code, 0x76))
+        full, fast = model(rom), model(rom, starts)
+        for code, pos in enumerate(starts):
+            with self.subTest(code=code):
+                for m in (full, fast):
+                    m.state.update(
+                        GbPC=pos - 0x4000,
+                        GbOffset=0x4000,
+                        GbLine=5,
+                        GbMode=3,
+                        GbDot=104,
+                        GbBlank=252,
+                        GbCarry=1,
+                        GbB=255,
+                        GbC=9,
+                        GbD=35,
+                        GbE=22,
+                        GbH=65,
+                        GbL=129,
+                        GbA=99,
+                    )
+                self.assertEqual(fast.state["GbEntry"][pos] >> 22, code)
+                fast.cycle_step(fast.state)
+                self.assertEqual(fast.state["GbRetire"], 2)
+                dots = 4 if code & 7 == 6 else 12
+                self.assertEqual(fast.state["GbStride"], dots)
+                for _ in range(dots // 4):
+                    full.cycle_step(full.state)
+                check_boundary(full, fast, code)
+
+    def test_last_plan_across_stack_and_immediates(self):
+        for tail in ("00", "06 12", "21 34 56"):
+            # An untaken conditional return clears GbTaken. The following
+            # instruction restores both stack latches before leaving.
+            m = self.compare(cartridge(f"00 c0 {tail} 76"), GbSP=0xC200, GbNZ=0)
+            self.assertEqual((m.state["GbStack"], m.state["GbTaken"]), (0, 1))
+            self.assertEqual(m.state["GbOp"], int(tail[:2], 16))
+
+    def test_high_ram_fetch_during_dma(self):
+        for pc in (0xFF80, 0xFFFC, 0xFFFD, 0xFFFE):
+
+            def setup(m, pc=pc):
+                m.mem[pc] = 0x04
+                m.mem[pc + 1] = 0x13
+
+            with self.subTest(pc=pc):
+                m = self.compare(
+                    cartridge("00 76"),
+                    pc=pc,
+                    setup=setup,
+                    GbDma=101,
+                    GbDmaBusy=1,
+                    compiled=False,
+                )
+                self.assertEqual(m.state["GbLo"], 0x13)
+
     def test_profile_round_trip_and_held_out_replay(self):
         rom = cartridge("04 18 fd")
         starts = clockcode.profile(rom, Schedule(), b"", 4)

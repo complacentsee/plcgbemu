@@ -163,3 +163,11 @@ func (s *session) compareROM(rom []byte) error {
 	}
 	return nil
 }
+
+// Clocked updates on slower controllers can run for hundreds of ms.
+// Allow a 25% early finish and cap the wait to service connection
+// keepalives and to bound the cost of a sudden scene change.
+func (f *fastCIP) clockDelay() time.Duration {
+	early := min(f.previous, f.last) * 3 / 4
+	return max(f.delay(), min(early, 300*time.Millisecond))
+}

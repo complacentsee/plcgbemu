@@ -222,3 +222,51 @@ func replaceBytes(dst, src []byte) int32 {
 	}
 	return n
 }
+
+// Reuse the two idle map connections for disjoint halves of the raster.
+// Keep each connection serial. Both reads must finish before the guard or
+// any command, even if one connection fails.
+func (d *displayPages) raster(s *session, cmd int32, dst []int32) error {
+	const chunk = 108
+	var wg sync.WaitGroup
+	var failures [2]error
+	var calls [2]int
+	for half, c := range d.readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start := 2 * half * chunk
+			for i := start; i < start+2*chunk; i += chunk {
+				calls[half]++
+				if err := readArray(c, "GbRaster", i, dst[i:i+chunk]); err != nil {
+					failures[half] = err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	s.requests += calls[0] + calls[1]
+	if err := errors.Join(failures[:]...); err != nil {
+		return err
+	}
+	d.lastUse = time.Now()
+	// Read the same four tags as checkIdle in one service packet.
+	// Sentinels also reject missing fields on a reset (command zero).
+	g := frameGuard{Fault: -1, Ready: -1, Command: -1, Done: -1}
+	s.requests++
+	if err := s.fast.multi(&g); err != nil {
+		return fmt.Errorf("read raster guard: %w", err)
+	}
+	if g.Fault != 0 || g.Ready != 1 || g.Command != cmd || g.Done != cmd {
+		return fmt.Errorf("invalid raster guard for %d: %+v", cmd, g)
+	}
+	return nil
+}
+
+type frameGuard struct {
+	Fault   int32 `gologix:"GbFault"`
+	Ready   int32 `gologix:"GbReady"`
+	Command int32 `gologix:"GbCommand"`
+	Done    int32 `gologix:"GbDone"`
+}

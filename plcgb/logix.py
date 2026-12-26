@@ -381,7 +381,7 @@ def project(
     if blocks:
         tag(local, "GbSpan")
         if clocked:
-            for name in ("GbCode", "GbRoom", "GbPhysical"):
+            for name in ("GbCode", "GbRoom", "GbPhysical", "GbLastPlan"):
                 tag(local, name)
     if runtime:
         for name in engine.TAGS:

@@ -144,7 +144,11 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 				return out, err
 			}
 		}
-		if wait := s.fast.delay(); wait > 0 && wait < s.limit {
+		wait := s.fast.delay()
+		if pages != nil && s.clocked {
+			wait = s.fast.clockDelay()
+		}
+		if wait > 0 && wait < s.limit {
 			time.Sleep(wait - time.Since(started))
 		}
 	}
@@ -198,13 +202,20 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 			var raster []int32
 			if s.clocked {
 				raster = make([]int32, 432)
-				for start := 0; start < len(raster); start += 108 {
-					if err := readArray(s, "GbRaster", start, raster[start:start+108]); err != nil {
+				if pages != nil {
+					if err := pages.raster(s, cmd, raster); err != nil {
 						return out, err
 					}
-				}
-				if err := checkIdle(s, cmd); err != nil {
-					return out, err
+					received = time.Now()
+				} else {
+					for start := 0; start < len(raster); start += 108 {
+						if err := readArray(s, "GbRaster", start, raster[start:start+108]); err != nil {
+							return out, err
+						}
+					}
+					if err := checkIdle(s, cmd); err != nil {
+						return out, err
+					}
 				}
 			}
 			s.last = cmd

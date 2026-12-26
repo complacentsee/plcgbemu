@@ -470,6 +470,11 @@ def lcd_store():
     ]
 
 
+def plain_store():
+    """WRAM and HRAM bypass mapper, bus locks, I/O and video logging."""
+    return either(eq(mask(WRITE, 0xE000), 0xC000), rt.within(WRITE, 0xFF80, 0xFFFF))
+
+
 def write_bus(banked=False, *, coverage=False):
     store = [S(mem(WRITE), DATA)]
     if coverage:
@@ -730,6 +735,18 @@ def fetch(rom_aot, banked, *, expanded=False, blocks=(), after=()):
         S(WORD, E("+", LO, E("*", WORD, 256))),
         Branch(eq("GbBug", 1), [S(WORD, E("+", OP, E("*", LO, 256))), S(LO, OP)], []),
     ]
+    if expanded:
+        # All bytes in high RAM bypass mapper, echo and OAM checks,
+        # even while DMA owns the external bus. Preserve the final
+        # address and raw operand bytes of the mapped fetch.
+        simple = [
+            S(OP, mem(PC)),
+            S("GbCost", E("table", OP, "GbTiming")),
+            S(LO, mem(E("+", PC, 1))),
+            S(rt.ADDR, E("+", PC, 2)),
+            S(WORD, E("+", LO, E("*", mem(rt.ADDR), 256))),
+        ]
+        raw = [Branch(both(rt.within(PC, 0xFF80, 0xFFFD), eq("GbBug", 0)), simple, raw)]
     if rom_aot:
         eligible = both(E("<", PC, 32766), eq("GbBug", 0))
         setup = []
@@ -1096,6 +1113,8 @@ def step(rom_aot=False, skip_idle=False, banked=False, blocks=()):
         Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot, banked, bool(blocks)), []),
     ]
     commit = Branch(ne(WRITE, 0), write_bus(banked, coverage=skip_idle), [])
+    if blocks:
+        commit = Branch(ne(WRITE, 0), [Branch(plain_store(), [S(mem(WRITE), DATA)], commit.yes)], [])
     if not skip_idle:
         return [
             *sample,

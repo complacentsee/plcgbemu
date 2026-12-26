@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -171,5 +172,101 @@ func TestPageAlternation(t *testing.T) {
 	v.regs["GbCommand"] = 1792
 	if _, err := s.capture(1792, false); err == nil || s.last != 1538 {
 		t.Fatal("accepted a foreign stamp")
+	}
+}
+
+type rasterHalf struct {
+	*mapPLC
+	next int
+	fail bool
+}
+
+func (r *rasterHalf) Read(tag string, dst any) error {
+	if r.fail || tag != fmt.Sprintf("GbRaster[%d]", r.next) {
+		return fmt.Errorf("unexpected raster read %s", tag)
+	}
+	data := dst.([]int32)
+	for i := range data {
+		data[i] = int32(r.next + i)
+	}
+	r.next += len(data)
+	return nil
+}
+
+func TestBufferedRasterGuard(t *testing.T) {
+	for _, fault := range []string{"", "read", "service", "fault", "ready", "command", "done", "missing"} {
+		t.Run(fault, func(t *testing.T) {
+			s, d, _ := mapSession(512)
+			for i, r := range d.readers {
+				d.readers[i] = &rasterHalf{r.(*mapPLC), i * 216, fault == "read" && i == 1}
+			}
+			s.fast.multi = func(v any, _ ...any) error {
+				for i, c := range d.readers {
+					if c.(*rasterHalf).next != (i+1)*216 {
+						t.Fatal("guard before final raster chunk")
+					}
+				}
+				g := v.(*frameGuard)
+				if fault == "missing" {
+					g.Ready, g.Command, g.Done = 1, 512, 512
+					return nil
+				}
+				*g = frameGuard{Ready: 1, Command: 512, Done: 512}
+				switch fault {
+				case "service":
+					return errors.New("lost guard")
+				case "fault":
+					g.Fault = 1
+				case "ready":
+					g.Ready = 0
+				case "command":
+					g.Command++
+				case "done":
+					g.Done = 0
+				}
+				return nil
+			}
+			data := make([]int32, 432)
+			err := d.raster(s, 512, data)
+			if (err != nil) != (fault != "") {
+				t.Fatal("unexpected guard result", err)
+			}
+			if fault == "read" {
+				if s.requests != 3 {
+					t.Fatal("read count", s.requests)
+				}
+				return
+			}
+			if s.requests != 5 {
+				t.Fatal("raster count", s.requests)
+			}
+			for i, w := range data {
+				if int(w) != i {
+					t.Fatal("bad raster word", i)
+				}
+			}
+		})
+	}
+}
+
+func TestClockDelay(t *testing.T) {
+	f := new(fastCIP)
+	now := time.Now()
+	f.observe(false, 400000, now, 1)
+	if f.clockDelay() != 0 {
+		t.Fatal("delayed on first sample")
+	}
+	f.observe(false, 200000, now, 1)
+	if f.clockDelay() != 150*time.Millisecond {
+		t.Fatal("did not use shorter update")
+	}
+	f.observe(false, 900000, now, 1)
+	f.observe(false, 950000, now, 1)
+	if f.clockDelay() != 300*time.Millisecond {
+		t.Fatal("unbounded delay")
+	}
+	f.observe(true, 1000000, now, 1)
+	if f.clockDelay() != 0 {
+		t.Fatal("stale delay after refresh")
 	}
 }

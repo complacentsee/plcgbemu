@@ -5,7 +5,7 @@ instruction that would leave the window runs on the normal scheduler if
 there is no room at the next dispatch either.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import partial
 
@@ -345,12 +345,22 @@ def profile(rom, schedule, buttons, budget, *, visits=None):
     return tuple(sorted(counts, key=score, reverse=True)[:budget])
 
 
+def train(rom, schedule, buttons, budget):
+    """Use the same physical block starts and CASE weights in tests and Logix."""
+    if not budget:
+        return (), None
+    visits = Counter()
+    starts = profile(rom, schedule, buttons, budget, visits=visits)
+    return starts, visits
+
+
 @dataclass(frozen=True)
 class Layout:
     """Hashable dispatch inputs for the cached clocked step generator."""
 
     blocks: tuple
     weights: tuple
+    rows: tuple
 
 
 def link(rom, starts, image, *, visits=None):
@@ -365,14 +375,73 @@ def link(rom, starts, image, *, visits=None):
         if not block:
             raise ValueError("not a clocked block entry")
         blocks.append(block)
-    image["GbEntry"] = table(image["GbEntry"], blocks, rom)
+    entries = table(image["GbEntry"], blocks, rom)
+    image["GbEntry"] = entries
     weights = Counter()
-    if visits:
-        for pc, hits in visits.items():
-            code = image["GbEntry"][pc]
-            if code >= DOT_UNIT:
-                weights[code & ROW_MASK, code & COLUMN_MASK] += hits
-    return Layout(tuple(blocks), tuple(sorted(weights.items())))
+    for pc, hits in (visits or {}).items():
+        code = entries[pc]
+        if code >= DOT_UNIT:
+            weights[code & (ROW_MASK | COLUMN_MASK)] += hits
+
+    slots = arrange(weights)
+    if not slots:
+        return Layout(tuple(blocks), (), ROWS)
+    rows = [list(row) for row in ROWS]
+    trained = blocks.copy()
+    targets = {}
+    for dst, src in slots.items():
+        if dst & TRAINED:
+            trained[dst // ID_UNIT] = blocks[src // ID_UNIT]
+        else:
+            r, col = divmod(dst // ID_UNIT, 16)
+            i, j = divmod(src // ID_UNIT, 16)
+            rows[r][col] = ROWS[i][j]
+        targets[src] = dst
+    for pc, code in enumerate(entries):
+        # A barrier has no selector, even if ordinary slot zero moved.
+        if code >= DOT_UNIT:
+            key = code & (ROW_MASK | COLUMN_MASK)
+            entries[pc] = (code ^ key) | targets.get(key, key)
+    ranked = tuple(sorted((dst, weights[src]) for dst, src in slots.items()))
+    return Layout(tuple(trained), ranked, tuple(map(tuple, rows)))
+
+
+def arrange(weights):
+    """Assign frequent handlers to slots near the front of both CASE searches.
+
+    Only exchange observed entries with identical row setup. A slot's
+    estimated cost is its row rank plus its rank within that row. Packing
+    can change the order of the rows, so recompute ranks after each pass.
+    """
+    rows = defaultdict(list)
+    for key in weights:
+        rows[key & ROW_MASK].append(key)
+    slots = {key: key for key in weights}
+    while True:
+        groups = defaultdict(list)
+        totals = {r: sum(weights[slots[k]] for k in cols) for r, cols in rows.items()}
+        for rank, row in enumerate(sorted(rows, key=lambda r: (-totals[r], r))):
+            if row & TRAINED:
+                size = 0
+            else:
+                ops = ROWS[row // (16 * ID_UNIT)]
+                if ops == HL_READ:
+                    continue
+                size = rt.SIZES[ops[0]]
+            keys = sorted(rows[row], key=lambda k: (-weights[slots[k]], k))
+            groups[size].extend((rank + i, -weights[slots[k]], k) for i, k in enumerate(keys))
+
+        changed = False
+        for group in groups.values():
+            # Keep the current placement on ties. Each move then strictly
+            # lowers the weighted rank sum, which is bounded below by zero.
+            targets = [k for _, _, k in sorted(group)]
+            order = sorted(targets, key=lambda k: -weights[slots[k]])
+            if order != targets:
+                slots.update({dst: slots[src] for dst, src in zip(targets, order)})
+                changed = True
+        if not changed:
+            return slots
 
 
 def stack(op):
@@ -469,15 +538,15 @@ def dispatch(layout, banked):
     blocks = layout.blocks
     weights = dict(layout.weights)
     totals = Counter()
-    for (row, _), hits in weights.items():
-        totals[row] += hits
+    for key, hits in weights.items():
+        totals[key & ROW_MASK] += hits
 
     def columns(row, group):
         # Preserve numeric order on ties, including unobserved entries.
-        keys = sorted(group, key=lambda col: (-weights.get((row, col), 0), col))
+        keys = sorted(group, key=lambda col: (-weights.get(row | col, 0), col))
         return rt.Case(mask(code, COLUMN_MASK), {col: group[col] for col in keys})
 
-    for i, row in enumerate(ROWS):
+    for i, row in enumerate(layout.rows):
         size = rt.SIZES[row[0]]
         setup = []
         if size > 1:
@@ -491,7 +560,7 @@ def dispatch(layout, banked):
         # bus prefix, leaving every destination and ALU operation intact.
         load = actions(0x7E, banked, 8)[:-1] if row == HL_READ else []
         group = {}
-        for op in row:
+        for column, op in enumerate(row):
             assert rt.SIZES[op] == size
             ops = stack(op) if op in PAIR else actions(op, banked, rt.clocks(op))
             if op in CONDITIONAL_PAIR:
@@ -502,7 +571,7 @@ def dispatch(layout, banked):
             tail = ops[len(load) :]
             if size == 1:
                 tail = [*tail, S("GbLastPlan", c.descriptor(op))]
-            group[(SELECTOR[op] & 15) * ID_UNIT] = tail
+            group[column * ID_UNIT] = tail
         key = 16 * i * ID_UNIT
         rows[key] = [*setup, *load, columns(key, group)]
     for start in range(0, len(blocks), 16):

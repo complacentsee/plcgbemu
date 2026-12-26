@@ -1,6 +1,5 @@
 """Build an offline Logix project. Never connect to a controller."""
 
-from collections import Counter
 from textwrap import indent
 from xml.etree import ElementTree as ET
 
@@ -301,8 +300,7 @@ def project(
     if clocked and hot_blocks:
         from . import clockcode
 
-        visits = Counter()
-        starts = clockcode.profile(rom, target.schedule, buttons, hot_blocks, visits=visits)
+        starts, visits = clockcode.train(rom, target.schedule, buttons, hot_blocks)
         if starts:
             blocks = clockcode.link(rom, starts, image, visits=visits)
     elif hot_blocks:

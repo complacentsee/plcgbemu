@@ -37,6 +37,7 @@ class Machine:
         clocked=False,
         skip_idle=False,
         clock_blocks=(),
+        clock_visits=None,
     ):
         if clock_blocks and not (clocked and skip_idle and rom_aot):
             raise ValueError("clocked blocks require clocked ROM-AOT with idle skipping")
@@ -71,7 +72,7 @@ class Machine:
                 if clock_blocks:
                     from .clockcode import link
 
-                    blocks = link(rom, clock_blocks, self.state)
+                    blocks = link(rom, clock_blocks, self.state, visits=clock_visits)
                 self.cycle_step = compile_step(rom_aot, skip_idle, banked, blocks)
                 self.actions = cycle.step(rom_aot, skip_idle, banked, blocks)
             elif rom_aot:

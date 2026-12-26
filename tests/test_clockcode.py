@@ -617,6 +617,61 @@ class ClockCodeTests(unittest.TestCase):
             self.assertEqual(next(iter(columns)), code & clockcode.COLUMN_MASK)
         self.assertNotEqual(list(plain.arms), list(ranked.arms))
 
+    def test_repacked_selectors_keep_every_instruction_and_fallback(self):
+        from plcgb import cycle
+
+        # Cover all ordinary opcodes, including barriers and stack guards.
+        # Each pair of trained sites has the same logical PC in two banks.
+        rom = cartridge()
+        rom[0x200:0x300] = bytes(range(256))
+        starts = [bank + 4 * i for bank in (0x4000, 0x8000) for i in range(16)]
+        for i, pc in enumerate(starts):
+            rom[pc : pc + 3] = bytes((0x06, i, 0x76))
+        visits = {0x200 + op: 256 - op for op in range(256)}
+        visits.update({pc: 1000 - 30 * i for i, pc in enumerate(starts)})
+        visits[0x3FFF] = 10000
+
+        def build(counts):
+            image = cycle.tables(rom, True)
+            layout = clockcode.link(rom, starts, image, visits=counts)
+            return image["GbEntry"], clockcode.dispatch(layout, True)
+
+        def handler(tree, code):
+            row = tree.arms[code & clockcode.ROW_MASK]
+            return row[:-1] + row[-1].arms[code & clockcode.COLUMN_MASK]
+
+        original, plain = build(None)
+        packed, ranked = build(visits)
+        self.assertEqual(packed, build(dict(reversed(visits.items())))[0])
+        replay = Machine(
+            rom,
+            runtime=True,
+            clocked=True,
+            rom_aot=True,
+            skip_idle=True,
+            clock_blocks=starts,
+            clock_visits=visits,
+        )
+        self.assertEqual(replay.state["GbEntry"], packed)
+        self.assertTrue(any(original[pc] != packed[pc] for pc in starts))
+        self.assertNotEqual(original[0x200:0x300], packed[0x200:0x300])
+        for pc in visits:
+            a, b = original[pc], packed[pc]
+            if a < clockcode.DOT_UNIT:
+                self.assertEqual(a, b)
+                continue
+            self.assertEqual((a ^ b) & ~(255 * clockcode.ID_UNIT), 0)
+            self.assertEqual(handler(plain, a), handler(ranked, b), pc)
+
+    def test_case_search_cost_drops_for_skewed_rows(self):
+        # Two trained rows. After sorting each row by frequency, the
+        # fourth handler in row one still costs more than the first in two.
+        keys = [clockcode.TRAINED | i * clockcode.ID_UNIT for i in (0, 1, 2, 3, 16)]
+        weights = dict(zip(keys, (10, 9, 8, 7, 1)))
+        slots = clockcode.arrange(weights)
+        self.assertEqual(set(slots.values()), set(keys))
+        self.assertGreater(weights[slots[keys[4]]], weights[slots[keys[3]]])
+
     def test_profile_round_trip_and_held_out_replay(self):
         rom = cartridge("04 18 fd")
         starts = clockcode.profile(rom, Schedule(), b"", 4)

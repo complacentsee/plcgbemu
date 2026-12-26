@@ -68,9 +68,7 @@ def measure(
         raise ValueError(
             "--train requires hot blocks and a valid number of input bytes"
         )
-    starts = (
-        clockcode.profile(rom, schedule, keys[:train], hot_blocks) if hot_blocks else ()
-    )
+    starts, visits = clockcode.train(rom, schedule, keys[:train], hot_blocks)
     full = Machine(rom, schedule, runtime=True, clocked=True, rom_aot=rom_aot)
     quick = Machine(
         rom,
@@ -80,6 +78,7 @@ def measure(
         rom_aot=rom_aot,
         skip_idle=True,
         clock_blocks=starts,
+        clock_visits=visits,
     )
     if count_ir:
         quick.cycle_step = compile_actions(quick.actions, count=True)

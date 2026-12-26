@@ -8,7 +8,7 @@ from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
-from plcgb.clockcode import profile
+from plcgb.clockcode import train
 from plcgb.decode import Unsupported
 from plcgb.model import Machine
 from plcgb.target import Schedule
@@ -60,11 +60,12 @@ def run(rom, *, rom_aot=False, clocked=False, skip_idle=False, hot_blocks=0):
 
     try:
         schedule = Schedule(16, 2048)
-        starts = profile(rom, schedule, bytes(7), hot_blocks) if hot_blocks else ()
+        starts, visits = train(rom, schedule, bytes(7), hot_blocks)
         machine = Machine(
             rom,
             schedule,
             clock_blocks=starts,
+            clock_visits=visits,
             runtime=True,
             rom_aot=rom_aot,
             clocked=clocked,
@@ -94,7 +95,7 @@ ACID_FRAME = "f844ea760a6f1fe137f7f992c7ab1c72d34c7fcd3a807b4174a78eb04a32a458"
 def acid2(rom, *, rom_aot=False, clocked=False, skip_idle=False, hot_blocks=0):
     if sha256(rom).hexdigest() != ACID_ROM:
         raise ValueError("expected dmg-acid2 v1.0")
-    starts = profile(rom, Schedule(), bytes(7), hot_blocks) if hot_blocks else ()
+    starts, visits = train(rom, Schedule(), bytes(7), hot_blocks)
     machine = Machine(
         rom,
         runtime=True,
@@ -102,6 +103,7 @@ def acid2(rom, *, rom_aot=False, clocked=False, skip_idle=False, hot_blocks=0):
         clocked=clocked,
         skip_idle=skip_idle,
         clock_blocks=starts,
+        clock_visits=visits,
     )
     for _ in range(64):
         try:

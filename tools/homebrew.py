@@ -126,7 +126,7 @@ def clocked_inputs(game):
 
 def replay_clocked(game, rom, schedule, *, skip_idle=False, hot_blocks=0):
     """VBlank can split an instruction. Compare both decoders at that boundary."""
-    from plcgb.clockcode import profile
+    from plcgb.clockcode import train
     from plcgb.cycle import TAGS
 
     from .idle_cost import check_boundary, elapsed
@@ -141,7 +141,7 @@ def replay_clocked(game, rom, schedule, *, skip_idle=False, hot_blocks=0):
     keys = clocked_inputs(game)
     hot_scans = 0
     if hot_blocks:
-        starts = profile(rom, schedule, keys[1:160], hot_blocks)
+        starts, visits = train(rom, schedule, keys[1:160], hot_blocks)
         hot = Machine(
             rom,
             schedule,
@@ -150,6 +150,7 @@ def replay_clocked(game, rom, schedule, *, skip_idle=False, hot_blocks=0):
             rom_aot=True,
             skip_idle=True,
             clock_blocks=starts,
+            clock_visits=visits,
         )
     for i, key in enumerate(keys):
         advance(model, linked, key, i)

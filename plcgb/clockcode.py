@@ -25,8 +25,7 @@ CONDITIONAL = (d.JP | d.JR) - {0xC3, 0x18}
 # loops with the LCD off can otherwise dominate a controller scan.
 WINDOW = 256
 LCD_OFF_WINDOW = 128
-# Only a trained entry with a known register can lower a CB prefix.
-BARRIER = {0xFB, 0xF3, 0x76, 0xCB, 8, d.RETI}
+BARRIER = {0xFB, 0xF3, 0x76, 8, d.RETI}
 PAIR = (d.POP | d.PUSH | d.CALLS | d.RST | d.RET | {0xF1, 0xF5}) - BARRIER
 # Paired accesses are legal only after checking SP at runtime. End
 # translated blocks before them so a preceding op can still change SP.
@@ -554,6 +553,10 @@ def table(packed, blocks, rom):
     for i, op in enumerate(rom):
         if i % d.BANK >= d.BANK - 2 or op not in rt.SIZES or op in BARRIER:
             continue
+        # A CB instruction selecting (HL) needs the ordinary memory bus.
+        # Register operands all take eight dots and can share one handler.
+        if op == 0xCB and rom[i + 1] & 7 == 6:
+            continue
         span = rt.clocks(op) + (
             4 if op in CONDITIONAL else 12 if op in CONDITIONAL_PAIR else 0
         )
@@ -601,7 +604,12 @@ def dispatch(layout, banked):
         group = {}
         for column, op in enumerate(row):
             assert rt.SIZES[op] == size
-            ops = stack(op) if op in PAIR else actions(op, banked, rt.clocks(op))
+            if op == 0xCB:
+                ops = rt.prefix(charge=False, registers_only=True)
+            elif op in PAIR:
+                ops = stack(op)
+            else:
+                ops = actions(op, banked, rt.clocks(op))
             if op in CONDITIONAL_PAIR:
                 ops.insert(0, S("GbStack", 0))
             assert ops[: len(load)] == load

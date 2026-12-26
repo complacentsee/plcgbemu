@@ -1030,6 +1030,56 @@ A second experiment varied the block limit from 20 to 56 dots in steps of four, 
 
 Raising the limit to 56 reduced model work by 0.46% during 64 KiB movement and 0.30% beyond training. In the 32 KiB gameplay replay it added 0.64% and one scan. Both experiments stayed offline. The default remains 48 dots.
 
+## Running register bit operations between device events
+
+The [128-block movement replay](#reproducing-the-comparison) on `85df4ca` took the slow path 1,444 times at the start of a CB-prefixed instruction. A CB prefix introduces a rotate, shift, swap or bit operation. Most of these operated entirely on registers. Sending the PLC back through the scheduler for each of them interrupted groups of instructions that still had time to run.
+
+The compiler now emits one [shared register handler](design.md#clocked-rom-blocks) for all 224 register encodings, including sites outside training. The other 32 encodings access memory through HL. They keep the original bus timing. Tests check all 256 encodings in a switched bank, an HBlank deadline and an instruction split across banks.
+
+Only `ExecuteBlock` and `GbEntry` changed in the exported project. All 65,536 fallback indices, trained flags and stack guards matched. The 163 newly eligible entries each reserved eight dots. Every other duration stayed the same. acd_go compiled 12,583 ST instructions and translated 15,447 operands, up 196 and 266 respectively. The number of bitwise expressions in the v20 compiler report rose from 2,276 to 2,322. These are static counts. The report does not measure CP12 execution time. It showed no warnings or dangling references. Studio 20.01 opened and exported the ACD.
+
+| Replay | Scans before | Scans after | Model statements before | Model statements after |
+|---|---:|---:|---:|---:|
+| 64 KiB movement, 84–159 | 206 | 176 | 3,413,828 | 3,307,378 |
+| 64 KiB beyond training, 160–319 | 375 | 352 | 4,445,668 | 4,334,412 |
+| 32 KiB gameplay, 560–719 | 482 | 480 | 4,539,567 | 4,360,053 |
+
+The model executed 113,798 grouped handlers during movement, up from 112,561. More instructions ran inside groups and fewer needed a separate trip through the scheduler. Movement still took 5,337,024 guest dots. The long interval took 16,572,864 dots and 528 scans, down from 581 scans. The [timing tables](#validation-and-timing-method) use 76 completed movement commands with 72 changes of picture. The long interval includes the repeat and had 172 changes in 236 commands.
+
+### Paced L61 with shared register operations
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 21.06 | 40.40 | 23.54 | 3 | 33.502 | 31.739 |
+| Movement repeat | 76 | 2 | 30.02 | 55.62 | 55.09 | 4 | 20.175 | 19.113 |
+| Long run | 236 | 2 | 19.43 | 48.53 | 22.58 | 3 | 32.754 | 23.872 |
+
+The three intervals took 2.269, 3.767 and 7.205 seconds, including 299, 340 and 930 CIP requests. Emulated PLC time totaled 1.854, 2.531 and 5.257 seconds. One-minute host load rose from 4.95 to 5.47 and then 16.51. The older `aec8712` repeat measured 3.40 updates/s on the paced emulator. The difference in host load between sessions makes this a historical reference only.
+
+Four more movement runs alternated the order of the two projects. The previous project went first and last at 37.66 and 32.74 updates/s. The new one ran in the middle at 37.91 and 35.96. Pooled throughput rose 5.36%, although almost all of the difference came from the second pair. Host load fell from 14.51 to 7.00. The emulator used 483,989 of 524,288 DINTs. All six runs matched the model and reported zero major or minor faults.
+
+### Physical L61 with shared register operations
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 153.41 | 213.37 | 179.08 | 8 | 5.468 | 5.180 |
+| Movement repeat | 76 | 2 | 152.54 | 214.08 | 179.05 | 8 | 5.405 | 5.120 |
+| Long run | 236 | 2 | 128.00 | 210.30 | 151.44 | 7 | 7.056 | 5.143 |
+
+The 1756-L61/B running 20.12.79 finished all 152 movement commands faster on the controller than the [previous build](#physical-l61-with-a-single-address-decoder). PLC time fell 4.35% and 4.47% to 11.960 and 11.944 seconds. The two runs took 13.899 and 14.062 seconds over CIP with 710 and 717 requests. Pooled throughput rose from 5.33 to **5.44 updates/s**, with 5.15 changes of picture per second. The extra time outside the PLC absorbed about half of the controller saving.
+
+The long interval took 33.445 seconds including 27.436 seconds on the PLC and 1,822 CIP requests. Throughput rose 4.10%. The last 51 inputs changed no pixels. Through the last change at update 268, the rate was **6.23 updates/s and 5.79 picture changes/s**. For the 109 inputs beyond training through that same change, the rates were 6.97 and 6.39 respectively.
+
+All 480 commands matched the offline model on program counter, blocks, scans, display bytes and raster. Both runs reported zero major and minor faults. The controller used 482,827 of 524,288 DINTs, up 3,816 DINTs (14.9 KiB). One-minute host load moved from 6.08 to 14.52 and then 6.95. Startup took 32.933 seconds with attachment and 30.799 seconds after reset.
+
+Movement averaged 157.3 ms on the controller and 26.7 ms elsewhere. At that overhead, 10 updates/s would leave 73.3 ms for the PLC and 20 would leave 23.3 ms. Even eliminating the entire transport delay would still leave the controller above the 100 ms budget for 10 updates/s.
+
+### Checks across cartridges
+
+The four-dot comparison agreed on elapsed guest time, CPU and device state, memory and raster at all 320 banked and 733 flat cartridge boundaries. All 66 selected Mooneye tests and DMG Acid2 passed. Seven homebrew cartridges completed 600 updates each and passed ACD round trips. GB-BUGS took 943 scans instead of 1,210 and Pocket Patrick took 856 instead of 858. The other five scan counts were unchanged.
+
+In a separate offline experiment, immediate compares and register tests followed by conditional relative jumps shared a handler across ROM addresses. The model executed 0.84% fewer statements during 64 KiB movement and 0.67% fewer in the 32 KiB sample. Neither scan count improved. That experiment was left out of the measured projects.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

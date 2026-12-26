@@ -413,13 +413,15 @@ def control(op, *, polling=True):
     return [Branch(cond[(op >> 3) & 3], [tick(extra), *taken], [])]
 
 
-def prefix(*, port=read_port, charge=True):
+def prefix(*, port=read_port, charge=True, registers_only=False):
     # Factor the eight register choices out of the 32 CB operations.
     def operand(address, source=None, dest=A):
         return [S(dest, CB)] if source is None else [S(CB, source)]
 
     read, write = {}, {}
     for n, reg in enumerate(REGS):
+        if registers_only and not reg:
+            continue
         if reg:
             read[n] = [S(CB, reg)]
         else:

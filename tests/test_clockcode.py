@@ -498,6 +498,54 @@ class ClockCodeTests(unittest.TestCase):
                     full.cycle_step(full.state)
                 check_boundary(full, fast, code)
 
+    def test_untrained_cb_registers_in_switched_bank(self):
+        # Train a different address. The shared two-byte handler must use
+        # the operand from the selected bank, even for an unvisited PC.
+        rom = cartridge("00 76")
+        for code in range(256):
+            pos = 0xC000 + 3 * code
+            rom[pos : pos + 3] = bytes((0xCB, code, 0x76))
+        full, fast = model(rom), model(rom, (256,))
+        for code in range(256):
+            with self.subTest(code=code):
+                pc = 0x4000 + 3 * code
+                entry = fast.state["GbEntry"][pc + 0x8000]
+                self.assertFalse(entry & clockcode.TRAINED)
+                span = (entry & clockcode.SPAN_MASK) // clockcode.DOT_UNIT
+                if code & 7 == 6:
+                    self.assertEqual(span, 0)
+                    continue
+                self.assertEqual(span, 8)
+                for m in (full, fast):
+                    m.state.update(
+                        GbPC=pc, GbOffset=0x8000, GbDot=104, GbBlank=252, GbMode=3,
+                        GbLine=5, GbCarry=1, GbA=99, GbB=255, GbC=9, GbD=35,
+                        GbE=22, GbH=65, GbL=129,
+                    )
+                fast.cycle_step(fast.state)
+                self.assertEqual(fast.state["GbRetire"], 2)
+                self.assertEqual(fast.state["GbStride"], 8)
+                for _ in range(2):
+                    full.cycle_step(full.state)
+                check_boundary(full, fast, code)
+
+    def test_untrained_cb_respects_hblank_and_bank_edges(self):
+        def interrupt(m):
+            m.mem[0xFF41] |= 8
+
+        # The first instruction takes four dots. The following register
+        # operation needs eight more and cannot land on the HBlank IRQ.
+        rom = cartridge("00 cb 37 76")
+        for dot, dots in ((236, 12), (240, 4)):
+            fast = self.compare(rom, start=0x120, GbDot=dot, GbA=0x34, setup=interrupt)
+            self.assertEqual(fast.state["GbStride"], dots)
+        # A prefix at the end of the fixed bank must fetch the next byte
+        # from the selected bank, which can substitute a memory operation.
+        rom[0x3FFF:0x4001] = bytes.fromhex("cb 37")
+        rom[0x8000] = 0x36
+        for offset in (0, 0x4000):
+            self.compare(rom, start=0x120, pc=0x3FFF, GbOffset=offset, compiled=False)
+
     def test_vblank_dma_loops(self):
         # High RAM is mutable and never selected by the ROM profiler.
         # Cover all seven DEC registers. Include wrap, half borrow, the

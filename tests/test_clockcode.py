@@ -524,6 +524,30 @@ class ClockCodeTests(unittest.TestCase):
                     self.assertEqual(fast.state["GbCover"], -1)
                     self.assertEqual(fast.state["GbDma"], left - dots // 4)
 
+    def test_only_buffered_vblank_dma_uses_range_copies(self):
+        for banked in (False, True):
+            transfer = clockcode.DmaBytes(banked)
+            scalar = list(transfer.st("", logix.record_video))
+            self.assertTrue(any("GbVideo" in line for line in scalar))
+            self.assertFalse(any("COP(" in line for line in scalar))
+            bulk = [line.strip() for line in transfer.st("", bulk_dma=True)]
+            copies = [line for line in bulk if line.startswith("COP(")]
+            sources = ["GbMem[GbOrigin + (160 - GbDma)]"]
+            if banked:
+                sources.insert(0, "GbRom[(GbOrigin + GbOffset) + (160 - GbDma)]")
+            self.assertEqual(
+                copies,
+                [
+                    f"COP({source},GbMem[65184 - GbDma],{size});"
+                    for source in sources
+                    for size in (32, 16, 8, 4)
+                ],
+            )
+            self.assertEqual(bulk.count("WHILE GbRoom >= 128 DO"), len(sources))
+            for size in (32, 16, 8, 4):
+                self.assertEqual(bulk.count(f"GbDma := GbDma - {size};"), len(sources))
+                self.assertEqual(bulk.count(f"GbRoom := GbRoom - {4 * size};"), len(sources))
+
     def test_vblank_dma_barriers(self):
         rom = cartridge("00 76")
 

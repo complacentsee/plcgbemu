@@ -800,6 +800,44 @@ All 480 commands matched the model on program counter, block count, scans, graph
 
 Across both movement runs, the controller averaged 180.1 ms per command with another 21.7 ms outside the PLC. Even instant transport would allow only 5.55 updates/s. At this overhead the 10 updates/s target leaves 78.3 ms for the controller, and the 20 updates/s target leaves 28.3 ms.
 
+## Buffered sprite DMA copies
+
+The clocked runtime can already run complete trips of a high-RAM wait loop during VBlank. The [previous build](#placing-instructions-across-case-rows) still transferred each sprite byte separately. Each complete trip charges 16 dots and transfers four bytes. The buffered project now uses Logix `COP` instructions with literal lengths of 32, 16, 8 and 4 DINTs to copy exactly that interval. Each DINT holds one guest byte. The controller still observes bank mapping, the remaining DMA length, scanline and timer boundaries. The unbuffered viewer and offline reference keep the individual writes.
+
+A variable-length version produced two operand warnings in acd_go and stayed offline. The fixed-length version compiled without warnings or dangling references. The count increased from 12,556 to 12,573 ST instructions. Studio 20.01 opened and exported the ACD. Outside the VBlank byte loop, all generated statements and project data were identical.
+
+An offline check evaluated the emitted copy ranges for 2,600,960 combinations of source page, mapping, countdown and elapsed dots. They matched the scalar source and destination indices. The 320-update and 733-update replays preserved CPU and device state, memory, elapsed dots, display and raster against the four-dot reference. Offline work counts stayed identical because the model still executes individual stores. All 66 selected Mooneye tests, DMG Acid2 and seven homebrew replays of 600 boundaries each passed. Each homebrew project also passed its ACD round trip with zero dangling references.
+
+The [same movement replay](#reproducing-the-comparison) used 128 trained blocks. The 76 movement commands changed the screen 72 times. The longer interval includes the repeat and had 172 changes in 236 commands. [Timing](#validation-and-timing-method) includes the CIP round trip.
+
+### Paced L61 with buffered sprite copies
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 25.40 | 36.05 | 28.00 | 3 | 34.178 | 32.380 |
+| Movement repeat | 76 | 3 | 26.09 | 35.20 | 29.07 | 3 | 33.806 | 32.027 |
+| Long run | 236 | 3 | 21.13 | 34.01 | 24.20 | 3 | 42.134 | 30.708 |
+
+The three intervals used 297, 300 and 877 CIP calls in 2.224, 2.248 and 5.601 seconds. Emulated PLC time was 1.972, 1.994 and 4.798 seconds. One-minute host load averages moved from 4.73 to 6.01 and from 6.01 to 4.88. The emulator used 482,124 of 524,288 user-memory DINTs, up 797.
+
+Another four runs alternated the order of the builds. The previous build reached 25.51 and 32.77 updates/s in the first and last runs. The new build reached 33.05 and 30.54 in the middle runs. One-minute host load ranged from 5.87 to 6.58. The slower build changed between pairs, so the emulator comparison is inconclusive. All six instances matched the reference and reported zero major and minor faults.
+
+### Physical L61 with buffered sprite copies
+
+The dedicated 1756-L61/B ran 20.12.79. Startup took 33.379 seconds including attachment after download, then 31.264 seconds on reset. One-minute host load averaged 5.68 before the first run, 4.74 between runs and 3.11 afterward.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 172.46 | 234.99 | 191.05 | 8.5 | 5.046 | 4.780 |
+| Movement repeat | 76 | 3 | 173.92 | 235.44 | 192.23 | 9 | 5.024 | 4.760 |
+| Long run | 236 | 3 | 147.06 | 232.97 | 161.82 | 7.5 | 6.394 | 4.660 |
+
+Across both movement samples, 151 of 152 commands took less PLC time than on the [previous build](#physical-l61-with-repacked-case-rows). The PLC used 13.508 and 13.517 seconds, reductions of 1.23% and 1.32%. The bridge took 15.062 and 15.127 seconds including 713 and 735 CIP requests. Throughput rose 1.85% and 1.34%.
+
+The longer replay took 36.910 seconds with 31.759 seconds of PLC time and 1,922 requests. Controller time fell 1.82% across the 160 inputs beyond training. All 480 commands matched the program counter, blocks, scans, display bytes and raster. Both fault counts stayed at zero. The project used 480,962 of 524,288 user-memory DINTs, up 797 with 43,326 free.
+
+Movement averaged 177.8 ms on the controller plus 20.8 ms outside it. At the same overhead, 10 updates/s would allow 79.2 ms on the controller and 20 updates/s would allow 29.2 ms.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

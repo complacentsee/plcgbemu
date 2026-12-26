@@ -824,6 +824,45 @@ def attempt(blocks, banked):
     return Branch(c.both(E(">", code, 65535), ready), start, [])
 
 
+class DmaBytes(While):
+    """Copy only the bytes charged to this VBlank interval."""
+
+    def __init__(self, banked):
+        self.banked = banked
+        # The reference and the unbuffered viewer need each individual
+        # store. Only the buffered backend can copy a whole range.
+        byte = [c.inc("GbDma", -1), *c.dma_byte(banked), c.inc("GbRoom", -4)]
+        super().__init__(E(">", "GbRoom", 0), byte)
+
+    def st(self, pad, after_write=None, *, bulk_dma=False):
+        if not bulk_dma:
+            yield from super().st(pad, after_write)
+            return
+
+        # GbDma counts down from 160. A 256-byte source page cannot
+        # span a bank boundary. dma_source already mapped echo pages.
+        def transfer(prefix, source):
+            # Each complete DEC/JR pair charges sixteen dots and copies
+            # four bytes. Use literal COP lengths that Studio v20 accepts.
+            # The 256-dot window permits at most two 32-byte copies.
+            for n in (32, 16, 8, 4):
+                kind, head = ("WHILE", "DO") if n == 32 else ("IF", "THEN")
+                yield f"{prefix}{kind} GbRoom >= {4 * n} {head}"
+                yield f"{prefix}    COP({source},GbMem[65184 - GbDma],{n});"
+                yield f"{prefix}    GbDma := GbDma - {n};"
+                yield f"{prefix}    GbRoom := GbRoom - {4 * n};"
+                yield f"{prefix}END_{kind};"
+
+        if self.banked:
+            yield pad + "IF (GbOrigin >= 16384) AND (GbOrigin < 32768) THEN"
+            yield from transfer(pad + "    ", "GbRom[(GbOrigin + GbOffset) + (160 - GbDma)]")
+            yield pad + "ELSE"
+        prefix = pad + "    " if self.banked else pad
+        yield from transfer(prefix, "GbMem[GbOrigin + (160 - GbDma)]")
+        if self.banked:
+            yield pad + "END_IF;"
+
+
 def dma_loop(banked):
     """Group complete DEC r / JR NZ trips during VBlank DMA.
 
@@ -846,7 +885,6 @@ def dma_loop(banked):
     )
     # Never cross the last DMA byte, the next interrupt or a scanline.
     duration = E("+", E("*", "GbDma", 4), 1)
-    byte = [c.inc("GbDma", -1), *c.dma_byte(banked), c.inc(room, -4)]
     # The last DEC borrowed from bit 4 exactly when its result ends in
     # 0xF. JR leaves those flags intact. Its raw fetch includes the next
     # byte in the WORD latch even though only LO is consumed.
@@ -865,7 +903,7 @@ def dma_loop(banked):
         S("GbCover", -1),
         *c.dma_source(),
         S(room, stride),
-        While(E(">", room, 0), byte),
+        DmaBytes(banked),
         c.bit("GbDmaBusy", c.ne("GbDma", 0)),
     ]
     run = [

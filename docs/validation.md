@@ -620,6 +620,61 @@ All 480 completions agreed with the model on command, PC, blocks, scans, display
 
 At 195 ms of controller time per movement update, eliminating all transport overhead would only raise the ceiling to 5.13 updates/s. With 29.6 ms of overhead, a stable 10 updates/s would require about 70.4 ms on the PLC. The 20 updates/s stretch target would leave about 20.4 ms on the PLC.
 
+## Counted loops and stack transfers
+
+The [same 128-entry build and replay](#reproducing-the-comparison) now use a single elapsed-time accumulator for dispatch. The compiler recognizes [register loops](design.md#clocked-rom-blocks) from their instructions and branch targets, including in switchable banks. It also combines consecutive steps of the same register pair, updates the stack pointer once per guarded pair and embeds the plan for single-byte instructions. The bridge binary and input sequences match `119900f`.
+
+### Offline comparison with 119900f
+
+Run the [offline replay](#reproducing-the-comparison) with `--scan-ir` on both revisions. Each update used the same guest dots, scheduler slots and scans. The 64 KiB movement interval covered 5,337,024 guest dots in 27,172 slots and 241 scans.
+
+| Replay | Previous IR statements | Revised IR statements | Reduction |
+|---|---:|---:|---:|
+| 64 KiB startup 0–83 | 7,922,774 | 7,522,962 | 5.05% |
+| 64 KiB movement 84–159 | 3,919,281 | 3,609,702 | 7.90% |
+| 64 KiB held out 160–319 | 5,151,844 | 4,856,250 | 5.74% |
+| 64 KiB long run 84–319 | 9,071,125 | 8,465,952 | 6.67% |
+| 32 KiB full replay 0–732 | 17,649,878 | 16,918,291 | 4.14% |
+| 32 KiB gameplay 560–719 | 4,818,645 | 4,574,868 | 5.06% |
+
+Changing the elapsed-time calculation alone brought movement to 3,787,825 statements. Adding counted loops and register-pair folding brought it to 3,647,818. The stack and plan changes gave the final result. Specializing high-page loads further would have saved only another 5,076 statements (0.14%), so that experiment was dropped. Across the 320 updates the median per scan fell from 13,083 to 12,569 statements and the peak from 40,252 to 37,820.
+
+A separate diagnostic on the movement interval counted 112,561 ROM dispatches, down from 118,718. Tag references fell from 7,798,088 to 7,187,163, assignments from 2,107,168 to 1,872,661 and divisions from 134,793 to 130,348. These are dynamic model counts. The acd_go mint report counted 12,687 static ST instructions and 15,535 ST operand cross-references, down from 12,783 and 15,585. Neither count measures CP12 cycles. The round trip found zero dangling references. Studio 20.01 opened and exported the project and a second build produced a byte-identical L5X.
+
+The 320- and 733-update replays matched the four-dot reference on CPU and device state, elapsed time, memory and raster. Separate randomized comparisons covered 12,800 counted loops, 19,040 instruction windows, 24,000 LCD cases and 7,000 DMA cases across banked and unbanked inputs. The 66 selected Mooneye tests and DMG Acid2 passed. Seven homebrews each matched 600 boundaries and passed an acd_go round trip with zero dangling references.
+
+### Paced L61 with counted loops
+
+The [same paced emulator and bridge protocol](#validation-and-timing-method) ran 160 and 320 commands from separate fresh restores. Each interval excludes startup. The two movement samples cover updates 84–159. The long sample includes the second movement sample and the later, partially stationary sequence through update 319.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 25.40 | 34.94 | 27.99 | 3 | 34.583 | 32.763 |
+| Movement repeat | 76 | 3 | 24.67 | 34.55 | 27.75 | 3 | 35.099 | 33.252 |
+| Long run | 236 | 3 | 20.84 | 32.98 | 23.92 | 3 | 44.320 | 32.301 |
+
+The three intervals took 2.198, 2.165 and 5.325 seconds, including 1.963, 1.929 and 4.611 seconds on the controller. They used 296, 298 and 863 CIP calls. Adjacent screens changed 72, 72 and 172 times. All 480 commands matched the model on PC, blocks, scans, display and raster. Command numbers, screen hashes and display transfer decisions also agreed with `119900f`. The emulator used 484,619 of 524,288 user-memory DINTs, down 1,838, with zero major or minor faults.
+
+The baseline repeat at `aec8712` measured 3.40 updates/s. The previous repeat at `119900f` measured 25.43 updates/s. Mac one-minute load averages went from 5.90 to 5.13 and from 5.13 to 5.08 this time. Host scheduling varies between runs, so the difference cannot be attributed entirely to the code change.
+
+### Physical L61 with counted loops
+
+Studio’s online export from a dedicated 1756-L61/B on 20.12.79 matched the cartridge, tables, layout and routines. Only `ExecuteBlock` changed from the project tested at `119900f`. A separate startup check matched all 84 commands through the first playable screen. The bridge then attached to the running game and reset it before each timed replay. Startup took 37.397 and 37.671 seconds excluding attachment. The first control run included a fresh attachment, so compare the movement intervals below. Mac one-minute load averages were 3.59, 3.88 and 3.77 before, between and after the runs.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 187.84 | 256.38 | 206.37 | 9 | 4.697 | 4.450 |
+| Movement repeat | 76 | 3 | 188.13 | 256.39 | 208.05 | 9 | 4.632 | 4.389 |
+| Long run | 236 | 3 | 158.88 | 252.54 | 176.67 | 8 | 5.925 | 4.318 |
+
+Movement took 16.180 and 16.406 seconds, including 742 and 767 CIP calls. The PLC used 14.627 and 14.632 seconds. Each of the 152 movement updates took less PLC time than its [previous counterpart](#physical-l61-with-compact-raster-transfer). The total controller savings were only 1.27% and 1.25% despite the 7.90% reduction in modeled statements. Throughput rose 5.6% and 3.9%. Most of that gain came from lower mean time outside the controller, down from 29.9 and 29.3 ms to 20.4 and 23.3 ms. Host and network conditions can affect this portion.
+
+The longer sample took 39.829 seconds, including 34.357 seconds on the PLC and 1,989 CIP calls. It improved throughput by 2.9% despite 37 additional requests. The 160 updates outside training took 23.422 seconds, down from 23.946. Only 172 of the 236 long-run updates changed the screen, compared with 72 of 76 in each movement interval.
+
+All 480 completions matched the model on command, PC, blocks, scans, display bytes and raster. Screen hashes and full-transfer decisions matched the previous build. The only difference in the bridge’s changed-byte count was on the first reset, which replaced a running game’s display instead of starting from an empty cache. That reset was outside the measured intervals. Both runs reported zero major and minor faults. The project used 483,457 of 524,288 user-memory DINTs, down 1,838 with 40,831 free.
+
+Mean PLC time of 192.5 ms limits movement to 5.19 updates/s even with instant transport. At the observed mean overhead of 21.9 ms, 10 updates/s requires about 78.1 ms of PLC time, a further 59% reduction. The 20 updates/s stretch target leaves 28.1 ms for the controller.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

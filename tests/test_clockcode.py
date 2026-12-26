@@ -296,6 +296,49 @@ class ClockCodeTests(unittest.TestCase):
                 full.cycle_step(full.state)
             check_boundary(full, fast, expected)
 
+    def test_counted_loop_registers_and_live_flags(self):
+        # ADD HL,BC / DEC D / JR NZ. The penultimate addition wraps
+        # but the final one clears carry and must keep its exact sum.
+        rom = cartridge("09 15 20 fc 76")
+        m = self.compare(rom, GbB=0, GbC=2, GbD=3, GbH=255, GbL=252)
+        self.assertEqual((m.state["GbStride"], m.state["GbD"], m.state["GbPC"]), (68, 0, 260))
+        self.assertEqual((m.state["GbTmp"], m.state["GbCarry"]), (2, 0))
+
+        # A zero counter wraps. The timer deadline permits two complete
+        # 24-dot trips. A third would cross the deadline.
+        m = self.compare(rom, GbD=0, GbTimerBit=32, GbPhase=0, GbClockHigh=0)
+        self.assertEqual((m.state["GbStride"], m.state["GbD"], m.state["GbPC"]), (48, 254, 256))
+
+        # RLA consumes the carry produced by the preceding trip.
+        m = self.compare(cartridge("17 05 20 fc 76"), GbA=128, GbB=3, GbCarry=0)
+        self.assertEqual((m.state["GbStride"], m.state["GbA"]), (56, 2))
+
+    def test_banked_counted_loop_samples_each_read(self):
+        # LDH A,(DIV) / INC C / JP NZ,$4000. The first load precedes
+        # divider wrap and the other two follow it. The target is logical.
+        rom = cartridge()
+        rom[0xC000:0xC007] = bytes.fromhex("f0 04 0c c2 00 40 76")
+        m = self.compare(
+            rom, start=0xC000, pc=0x4000, GbOffset=0x8000, GbPhase=65500, GbC=253
+        )
+        self.assertEqual((m.state["GbStride"], m.state["GbPC"]), (92, 0x4006))
+        self.assertEqual((m.state["GbA"], m.state["GbC"]), (0, 0))
+
+    def test_loop_rejects_counter_alias_and_other_target(self):
+        for text in ("06 01 05 20 fb 76", "cb 80 05 20 fb 76", "05 20 00 76"):
+            rom = cartridge(text)
+            block = tuple(clockcode.decode(rom, 256))
+            self.assertIsNone(clockcode.counter_loop(block, list(clockcode.chunks(block, True))))
+            self.compare(rom, GbB=9)
+
+    def test_folded_pair_steps_keep_final_unwrapped_sum(self):
+        for op, start, expected in ((3, 65533, 65536), (3, 65534, 1), (11, 2, -1), (11, 1, 65534)):
+            with self.subTest(op=op, start=start):
+                m = self.compare(
+                    cartridge(f"{op:02x} " * 3 + "76"), GbB=start >> 8, GbC=start & 255
+                )
+                self.assertEqual((m.state["GbStride"], m.state["GbTmp"]), (24, expected))
+
     def test_stack_transfers_inside_window(self):
         rom = cartridge("00 cd 10 01 76")
         rom[0x110:0x112] = bytes.fromhex("04 c9")

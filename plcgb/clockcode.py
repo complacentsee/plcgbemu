@@ -173,10 +173,11 @@ def actions(op, banked, dots):
     ops = c.operation(op, partial(read, banked=banked, when=dots))
     if op not in CONDITIONAL:
         return ops
-    # Guard for a taken branch and return its last tick when untaken.
+    # The dispatcher adds the full reserved cost after this arm. Deduct
+    # the unused last tick here, after all timed reads in the block.
     (cond,) = ops
     assert cond.yes[0] == rt.tick(4) and not cond.no
-    return [Branch(cond.cond, cond.yes[1:], [c.inc("GbSpan", -4 * DOT_UNIT)])]
+    return [Branch(cond.cond, cond.yes[1:], [c.inc("GbStride", -4 * DOT_UNIT)])]
 
 
 def prefix(code):
@@ -191,21 +192,78 @@ def prefix(code):
     return ops
 
 
+def logical(pos):
+    return pos if pos < 2 * d.BANK else d.BANK + pos % d.BANK
+
+
+def chunks(block, banked):
+    """Lower instructions, combining consecutive identical INC/DEC pairs."""
+    i = 0
+    while i < len(block):
+        pos, op, arg, dots = block[i]
+        i += 1
+        if op in d.PAIR_STEP and i < len(block) and block[i][1] == op:
+            first = pos
+            while i < len(block) and block[i][1] == op:
+                pos = block[i][0]
+                i += 1
+            # Pair steps have no bus or flag effects. Wrap before the last
+            # step to preserve its exact unmasked result in GbTmp.
+            name = c.PAIRS[op >> 4]
+            sign = "-" if op & 8 else "+"
+            before = mask(E(sign, c.pair(name), pos - first), 65535)
+            yield [*c.set_pair(name, E(sign, before, 1)), S(c.PC, logical(pos) + 1)]
+            continue
+        yield [
+            S(c.OP, op),
+            S(c.LO, arg & 255),
+            S(c.WORD, arg),
+            S(c.PC, logical(pos) + rt.SIZES[op]),
+            *(prefix(arg) if op == 0xCB else actions(op, banked, dots)),
+        ]
+
+
+def counter_loop(block, parts):
+    """Recognize INC/DEC r followed by JR/JP NZ back to this entry."""
+    pos, jump, arg, _ = block[-1]
+    if len(block) < 2 or jump not in (0x20, 0xC2):
+        return None
+    target = arg
+    if jump == 0x20:
+        target = (logical(pos) + 2 + (arg if arg < 128 else arg - 256)) & 65535
+    if target != logical(block[0][0]):
+        return None
+    op = block[-2][1]
+    if op & 0xC6 != 0x04:
+        return None
+    reg = rt.REGS[(op >> 3) & 7]
+    if not reg or any(writes(part, reg) for part in parts[:-2]):
+        return None
+    # DEC stops at 1 before the last trip. INC stops at 255.
+    return c.ne(reg, 1 if op & 1 else 255)
+
+
 def body(block, banked):
-    ops = []
-    for pos, op, arg, dots in block:
-        pc = pos if pos < 32768 else d.BANK + pos % d.BANK
-        ops.extend(
-            [
-                S(c.OP, op),
-                S(c.LO, arg & 255),
-                S(c.WORD, arg),
-                S(c.PC, pc + rt.SIZES[op]),
-                *(prefix(arg) if op == 0xCB else actions(op, banked, dots)),
-            ]
-        )
+    parts = list(chunks(block, banked))
+    _, op, arg, dots = block[-1]
+    ops = [action for part in parts for action in part]
     ops.append(S("GbLastPlan", c.descriptor(op) + arg))
-    return prune(simplify(ops), {c.OP, c.LO, c.WORD})
+    # prune also reports which incoming values the next trip overwrites
+    # before reading. Keep the final trip's flag and scratch writes.
+    dead = {c.OP, c.LO, c.WORD}
+    final = prune(simplify(ops), dead, keep_nh=False)
+    repeat = counter_loop(block, parts)
+    if repeat is None:
+        return final
+    # decode ends a block on a store or control transfer. Earlier trips
+    # can read live data but cannot change the mapping or write memory.
+    # Charge each trip before the next one's timed reads. Reserve the
+    # worst-case duration of both this taken trip and the final one.
+    prefix_ops = [action for part in parts[:-1] for action in part]
+    work = prune(simplify(prefix_ops), dead | {c.OP, c.LO, c.WORD, c.PC}, keep_nh=False)
+    cost = dots * DOT_UNIT
+    room = E("<", E("+", "GbStride", 2 * cost), "GbRoom")
+    return [While(c.both(repeat, room), [*work, c.inc("GbStride", cost)]), *final]
 
 
 def profile(rom, schedule, buttons, budget):
@@ -303,28 +361,27 @@ def stack(op):
     word = "GbStackWord"
     if op in d.RET | d.POP | {0xF1}:
         operation = [
-            S(word, c.mem(c.SP)),
-            c.inc(c.SP),
-            S(rt.ADDR, c.SP),
-            S(c.DATA, c.mem(c.SP)),
-            c.inc(word, E("*", c.DATA, 256)),
-            c.inc(c.SP),
+            S(rt.ADDR, E("+", c.SP, 1)),
+            S(c.DATA, c.mem(rt.ADDR)),
+            S(word, E("+", c.mem(c.SP), E("*", c.DATA, 256))),
+            c.inc(c.SP, 2),
             S("GbFetch", 0 if op in d.RET else 4),
         ]
     else:
         operation = [
-            c.inc(c.SP, -1),
-            S(c.mem(c.SP), high(word)),
-            c.inc(c.SP, -1),
+            S(c.mem(E("-", c.SP, 1)), high(word)),
+            c.inc(c.SP, -2),
             S(c.WRITE, c.SP),
             S(c.DATA, mask(word)),
         ]
     pair = [*plan, *operation, *c.operation(op, c.read_port)]
     if op in CONDITIONAL_PAIR:
         pair = [
-            Branch(cond.cond, pair, [S("GbTaken", 0), c.inc("GbSpan", -12 * DOT_UNIT)])
+            Branch(cond.cond, pair, [S("GbTaken", 0), c.inc("GbStride", -12 * DOT_UNIT)])
         ]
-    return simplify(pair)
+    # Fold the known taken path into the operation. A failed condition
+    # overrides GbTaken and leaves the stack untouched.
+    return simplify([S("GbTaken", 1), *pair])
 
 
 # These register loads and ALU operations all begin with the same
@@ -386,7 +443,9 @@ def dispatch(blocks, banked):
     column = mask(code, 15 * ID_UNIT)
     for i, row in enumerate(ROWS):
         size = rt.SIZES[row[0]]
-        setup = [S("GbLastPlan", E("table", mask(code, 32767), "GbPlan"))]
+        setup = []
+        if size > 1:
+            setup.append(S("GbLastPlan", E("table", mask(code, 32767), "GbPlan")))
         if size == 2:
             setup.append(S(c.LO, mask("GbLastPlan")))
         elif size == 3:
@@ -399,14 +458,15 @@ def dispatch(blocks, banked):
         for op in row:
             assert rt.SIZES[op] == size
             ops = stack(op) if op in PAIR else actions(op, banked, rt.clocks(op))
-            if op in PAIR:
-                ops = [S("GbTaken", 1), *ops]
-                if op in CONDITIONAL_PAIR:
-                    ops.insert(0, S("GbStack", 0))
+            if op in CONDITIONAL_PAIR:
+                ops.insert(0, S("GbStack", 0))
             assert ops[: len(load)] == load
-            # NOP has no work after the shared PC advance. Write its
-            # opcode explicitly to keep the Studio CASE arm nonempty.
-            group[(SELECTOR[op] & 15) * ID_UNIT] = ops[len(load) :] or [S(c.OP, op)]
+            # A single-byte instruction has a constant plan, including
+            # NOP. Only longer instructions need a plan-table read.
+            tail = ops[len(load) :]
+            if size == 1:
+                tail = [*tail, S("GbLastPlan", c.descriptor(op))]
+            group[(SELECTOR[op] & 15) * ID_UNIT] = tail
         rows[16 * i * ID_UNIT] = [*setup, *load, rt.Case(column, group)]
     for start in range(0, len(blocks), 16):
         group = {
@@ -594,10 +654,8 @@ def advance_clocks(stride, *, dma=False):
 def attempt(blocks, banked):
     """Run complete instructions and commit the device clocks once."""
 
-    # GbSpan holds the proposed end, in the same units as GbStride.
-    # A zero-duration barrier leaves it equal to the current elapsed
-    # time. A branch that costs less than reserved reduces it in place.
-    span = "GbSpan"
+    # A barrier contains only a plan index. For other entries reserve
+    # the worst-case duration in the guard and commit it after dispatch.
     room = "GbRoom"
     code = "GbCode"
     stride = "GbStride"
@@ -629,6 +687,7 @@ def attempt(blocks, banked):
     # Only an ordinary RAM store can precede another instruction.
     # Keep it pending until the successor is admitted. If the group
     # ends, the original bus path performs the last write exactly once.
+    end = E("+", stride, mask(code, SPAN_MASK))
     advance = [
         Branch(
             E(">", code, STACK - 1),
@@ -641,16 +700,14 @@ def attempt(blocks, banked):
             [],
         ),
         dispatch(blocks, banked),
-        S(stride, span),
+        S(stride, end),
         next_fetch,
-        S(span, E("+", stride, mask(code, SPAN_MASK))),
     ]
     start = [
         *time_limit(room),
         S(room, E("*", room, DOT_UNIT)),
-        S(span, mask(code, SPAN_MASK)),
         S(stride, 0),
-        While(c.both(c.ne(span, stride), E("<", span, room)), advance),
+        While(c.both(E(">", code, 65535), E("<", end, room)), advance),
         Branch(
             c.ne(stride, 0),
             [S(stride, E("/", stride, DOT_UNIT)), *latches(), *advance_clocks(stride)],

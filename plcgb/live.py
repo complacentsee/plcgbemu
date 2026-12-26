@@ -20,13 +20,17 @@ DISPLAY = (
 
 def unpack(video):
     raw = base64.b64decode(video, validate=True)
-    if len(raw) != sum(b - a for a, b in DISPLAY):
+    size = sum(b - a for a, b in DISPLAY)
+    window = len(raw) >= size and raw[size - 6] & 0x20
+    if len(raw) != size + (2 if window else 0):
         raise ValueError("incomplete display image")
     memory = bytearray(65536)
     offset = 0
     for start, end in DISPLAY:
         memory[start:end] = raw[offset : offset + end - start]
         offset += end - start
+    if window:
+        memory[0xFF4A:0xFF4C] = raw[size:]
     return memory
 
 

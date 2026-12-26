@@ -1,0 +1,244 @@
+"""Replay pinned, locally supplied homebrew cartridges against two PLC models and PyBoy."""
+
+import argparse
+import json
+from collections import Counter
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+from subprocess import CalledProcessError
+from tempfile import TemporaryDirectory
+
+from plcgb.buttons import NAMES, masks
+from plcgb.compiler import SCALARS
+from plcgb.display import pixels
+from plcgb.model import Machine
+from plcgb.target import Schedule, load
+
+ROOT = Path(__file__).resolve().parents[1]
+FRAMES = 600
+WARMUP = 3
+REGIONS = (
+    (0x8000, 0xA000),
+    (0xC000, 0xE000),
+    (0xFE00, 0xFEA0),
+    (0xFF40, 0xFF41),
+    (0xFF42, 0xFF44),
+    (0xFF47, 0xFF4C),
+    (0xFF80, 0x10000),
+)
+STATE = (set(SCALARS) - {"GbTmp", "GbAddr"}) | {
+    "GbTicks",
+    "GbPhase",
+    "GbLines",
+    "GbJoy",
+    "GbRam",
+    "GbTimer",
+}
+
+
+# Addresses belong to the pinned revisions and are read only by this test.
+GAMEPLAY = {
+    "gb-pong": (0xFE00, 0xFEA0),  # all sprites
+    "GB-BUGS": (0xFE00, 0xFE04),  # player
+    "DMG-Snake": (0xFF80, 0xFF85),  # directions, head, tail, length
+    "gameboy-helicopter": (0xC000, 0xC002),  # helicopter Y/X
+    "gb-tictactoe": (0xC0BA, 0xC0C5),  # cursor, board and move count
+    "snake-game-gameboy": (0xFE00, 0xFE04),  # snake sprite
+    "pocket-patrick": (0xC004, 0xC00B),  # marker, player, level, remaining, steps
+}
+
+
+def sequence(game):
+    size = FRAMES + WARMUP
+    keys = bytearray(size)
+    if game == "gb-pong":
+        cycle = (
+            "....."
+            + "U" * 24
+            + "..."
+            + "D" * 35
+            + "TT"
+            + "." * 12
+            + "T....."
+            + "D" * 24
+            + "U" * 10
+            + "A...RRLL..."
+        )
+    elif game == "GB-BUGS":
+        cycle = "...." + "U" * 10 + "AAAA" + "R" * 10 + "L" * 9 + "D" * 9 + "...."
+    elif game == "gameboy-helicopter":
+        cycle = "." * 11 + "A" * 8 + "." * 6
+    elif game == "pocket-patrick":
+        cycle = "." * 10 + "RRR" + "." * 10 + "AAA" + "." * 10 + "DDD" + "." * 10 + "AAA"
+    elif game == "gb-tictactoe":
+        # Choose two players and play both sides through a top-row win.
+        for t, key in zip(
+            (30, 40, 70, 100, 110, 140, 150, 160, 190, 200, 230, 240, 250),
+            "DTADAURADAURA",
+            strict=True,
+        ):
+            keys[t] = masks(key)[0]
+        return bytes(keys)
+    elif game in ("DMG-Snake", "snake-game-gameboy"):
+        for t, key in zip((10, 50, 113, 169, 240, 312, 386, 444, 530), "RULDRULDR", strict=True):
+            keys[t] = masks(key)[0]
+        return bytes(keys)
+    else:
+        raise ValueError(f"unknown game {game}")
+    keys[:] = masks((cycle * (size // len(cycle) + 1))[:size])
+    if game == "GB-BUGS":
+        keys[:3] = masks("TTT")
+    if game == "pocket-patrick":
+        keys[:250] = bytes(250)
+        keys[220:224] = masks("TTTT")
+    return bytes(keys)
+
+
+def read_cart(directory, case):
+    rom = (directory / case["file"]).read_bytes()
+    if sha256(rom).hexdigest() != case["rom_sha256"]:
+        raise ValueError(f"unexpected ROM hash for {case['file']}")
+    return rom
+
+
+def advance(model, compiled, key, index):
+    model.frame(key)
+    compiled.frame(key)
+    if model.mem != compiled.mem or (model.blocks, model.scans) != (
+        compiled.blocks,
+        compiled.scans,
+    ):
+        raise AssertionError(f"update {index} ROM-AOT memory or execution count mismatch")
+    for tag in STATE:
+        if model.state[tag] != compiled.state[tag]:
+            raise AssertionError(f"update {index} ROM-AOT mismatch in {tag}")
+
+
+def replay(game, rom, schedule, folder):
+    from .compare import SHADES, check_halt, reference
+
+    model = Machine(rom, schedule, runtime=True)
+    compiled = Machine(rom, schedule, runtime=True, rom_aot=True)
+    ref = reference(rom, folder)
+    last = 0
+    previous = None
+    a, b = GAMEPLAY[game]
+    seen = set()
+    counts = Counter()
+    digest = sha256()
+    try:
+        for i, key in enumerate(sequence(game)):
+            for bit, name in enumerate(NAMES):
+                if (last ^ key) & (1 << bit):
+                    (ref.button_press if key & (1 << bit) else ref.button_release)(name)
+            last = key
+            advance(model, compiled, key, i)
+            if not i:
+                counts["boot_scans"] = model.scans
+                # Fixed startup boundaries per cartridge, before any comparisons.
+                if game not in ("GB-BUGS", "pocket-patrick"):
+                    advance(model, compiled, key, i)
+                for tick in range(1, 61):
+                    ref.tick(1, True)
+                    pc = ref.register_file.PC
+                    if pc + 1 == model.state["GbPC"] and ref.memory[pc] == 0x76:
+                        counts["boot_ticks"] = tick
+                        break
+                else:
+                    raise AssertionError("reference never reached startup HALT")
+            else:
+                ref.tick(1, True)
+
+            current = pixels(model.mem)
+            if i >= WARMUP:
+                seen.add(sha256(current).digest())
+                counts["gameplay"] += model.mem[a:b] == bytes(ref.memory[a:b])
+                digest.update(current)
+                counts["pixels"] += (
+                    previous.translate(SHADES) == ref.screen.ndarray[:, :, 0].tobytes()
+                )
+                counts["memory"] += all(
+                    model.mem[start:end] == bytes(ref.memory[start:end]) for start, end in REGIONS
+                )
+                try:
+                    # PyBoy parks on HALT. Runtime stores the return address.
+                    check_halt(
+                        ref.register_file, dict(model.state, GbPC=model.state["GbPC"] - 1), i
+                    )
+                except AssertionError:
+                    pass
+                else:
+                    counts["registers"] += 1
+                counts["samples"] += 1
+            previous = current
+        if game == "gb-tictactoe":
+            for memory in (model.mem, ref.memory):
+                if memory[0xC0B7] != 1 or memory[0xC0C4] != 5:
+                    raise AssertionError("expected player one to win on move five")
+        if game == "pocket-patrick" and model.mem[0xA000] != 42:
+            raise AssertionError("cartridge RAM was never initialized")
+    finally:
+        ref.stop(False)
+    counts["unique"] = len(seen)
+    return {**counts, "screen_sha256": digest.hexdigest()}
+
+
+def check_baseline(case, result):
+    if result["samples"] != FRAMES or result["unique"] < 2:
+        raise AssertionError("incomplete or stationary replay")
+    for key, minimum in case["minimum"].items():
+        if result.get(key, 0) < minimum:
+            raise AssertionError(f"{key} regressed below {minimum}/{FRAMES}")
+    if result["screen_sha256"] != case["screen_sha256"]:
+        raise AssertionError("model screen sequence changed, review before rebasing")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--game", action="append", help="upstream repository name, repeatable")
+    parser.add_argument("--acd", help="also mint, export and check buffered L61 projects")
+    args = parser.parse_args()
+    cases = json.loads((ROOT / "tools/homebrew.json").read_text())
+    cases = {name.split("/")[1]: case for name, case in cases.items()}
+    games = args.game or cases
+    if set(games) - cases.keys():
+        parser.error("unknown game")
+    failures = []
+    for game in games:
+        case = cases[game]
+        try:
+            rom = read_cart(args.directory, case)
+            target = load(ROOT / "profiles/l61-v20-live.json")
+            if game == "GB-BUGS":
+                target = replace(target, schedule=Schedule(16, 1280))
+            with TemporaryDirectory() as temp:
+                result = replay(game, rom, target.schedule, Path(temp))
+            print(game, json.dumps(result, sort_keys=True), flush=True)
+            check_baseline(case, result)
+            if args.acd:
+                from .roundtrip import run
+
+                print(
+                    run(
+                        args.acd,
+                        rom,
+                        target,
+                        runtime=True,
+                        rom_aot=True,
+                        buffered=True,
+                        hot_blocks=0 if game == "GB-BUGS" else 64,
+                        buttons=sequence(game)[:16],
+                    ),
+                    flush=True,
+                )
+        except (OSError, ValueError, RuntimeError, AssertionError, CalledProcessError) as exc:
+            failures.append(f"{game} {exc}")
+            print(failures[-1], flush=True)
+    if failures:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

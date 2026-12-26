@@ -77,6 +77,17 @@ class PacketTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live.unpack(base64.b64encode(video[:-1]))
 
+    def test_window_extension_requires_both_coordinates(self):
+        raw = bytearray(8358)
+        raw[-6] = 0xE1
+        with self.assertRaises(ValueError):
+            live.unpack(base64.b64encode(raw))
+        mem = live.unpack(base64.b64encode(raw + bytes([100,4])))
+        self.assertEqual(mem[0xFF4A:0xFF4C], bytes([100,4]))
+        raw[-6] = 0x81
+        with self.assertRaises(ValueError):
+            live.unpack(base64.b64encode(raw + bytes(2)))
+
     def test_video_output(self):
         project = ET.fromstring(logix.project(pulse()))
         video = project.find('.//Tag[@Name="GbVideo"]')

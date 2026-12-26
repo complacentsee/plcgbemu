@@ -14,12 +14,13 @@ class CompatibilityTests(unittest.TestCase):
         # A second, short-form poll, no standard header or title required.
         short = cartridge(bytes.fromhex("f0 44 fe 90 30 fa 18 f8"))
         self.assertEqual(screen(short, [0])["stage"], "sampled")
+        window = cartridge(bytes.fromhex("3e a1 e0 40 e0 4a e0 4b f0 44 fe 90 30 fa 18 f8"))
+        self.assertEqual(screen(window, [0])["stage"], "sampled")
         for code, stage, why in [
             ("76", "decode", "$76"),
             ("18 fe", "translate", "no reachable"),
             ("fa 04 ff 18 fe", "translate", "$FF04"),
             ("21 00 00 36 01 f0 44 fe 90 30 fa 18 f8", "execute", "fault 2"),
-            ("3e a1 e0 40 f0 44 fe 90 30 fa 18 f8", "display", "window"),
         ]:
             with self.subTest(code=code):
                 report = screen(cartridge(bytes.fromhex(code)), [0])

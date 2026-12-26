@@ -1,4 +1,4 @@
-"""DMG snapshot viewer. No timing, window, raster effects or sound."""
+"""DMG snapshot viewer. No timing, raster effects or sound."""
 
 from functools import lru_cache
 
@@ -22,7 +22,7 @@ def tile_rows(pattern):
 
 
 @lru_cache(maxsize=2)
-def background(vram, lcd, scroll_y, scroll_x, palette):
+def background(vram, lcd, scroll_y, scroll_x, palette, wy=0, wx=0):
     """Reuse both shade and priority planes while only object RAM changes."""
     indices = bytearray(WIDTH * HEIGHT)
     if not lcd & 1:
@@ -40,6 +40,16 @@ def background(vram, lcd, scroll_y, scroll_x, palette):
         visible = (ids + ids)[first : first + WIDTH // 8 + 1]
         line = b"".join(tiles[tile][dy] for tile in visible)
         indices[y * WIDTH : (y + 1) * WIDTH] = line[skip : skip + WIDTH]
+    # Window coordinates use an unscrolled map. Compose before palette
+    # lookup so behind-background sprites see the window's raw color.
+    left = wx - 7
+    if lcd & 32 and left < WIDTH:
+        base = 0x1C00 if lcd & 64 else 0x1800
+        for y in range(wy, HEIGHT):
+            row, dy = divmod(y - wy, 8)
+            start = base + row * 32
+            line = b"".join(tiles[t][dy] for t in vram[start : start + 21])
+            indices[y * WIDTH + max(0, left) : (y + 1) * WIDTH] = line[max(0, -left) : WIDTH - left]
     shades = bytes(shade(palette, i) for i in range(4)) + bytes(252)
     return bytes(indices), bytes(indices.translate(shades))
 
@@ -48,10 +58,14 @@ def pixels(ram):
     lcd = ram[0xFF40]
     if not lcd & 128:
         return bytes(WIDTH * HEIGHT)
-    if lcd & 0x20:
-        raise ValueError("window is outside the snapshot profile")
     bg, plane = background(
-        bytes(ram[0x8000:0xA000]), lcd & 0x19, ram[0xFF42], ram[0xFF43], ram[0xFF47]
+        bytes(ram[0x8000:0xA000]),
+        lcd & 0x79,
+        ram[0xFF42],
+        ram[0xFF43],
+        ram[0xFF47],
+        ram[0xFF4A],
+        ram[0xFF4B],
     )
     if not lcd & 2:
         return plane

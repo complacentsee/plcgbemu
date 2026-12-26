@@ -177,13 +177,30 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 			} else if err := s.apply(p[8 : 8+p[7]]); err != nil {
 				return out, err
 			}
+			// Both deployed packet layouts omit WY and WX. Only read them
+			// when the window is enabled, under the same command guard.
+			var window []byte
+			if s.mem[0xff40]&0x20 != 0 {
+				var pos [2]int32
+				if err := readWords(s, 0xff4a, pos[:]); err != nil {
+					return out, err
+				}
+				if pos[0] < 0 || pos[0] > 255 || pos[1] < 0 || pos[1] > 255 {
+					return out, errors.New("invalid window position")
+				}
+				if err := checkIdle(s, cmd); err != nil {
+					return out, err
+				}
+				window = []byte{byte(pos[0]), byte(pos[1])}
+			}
 			s.last = cmd
 			s.fast.observe(full, p[6], received, polls)
 			out = picture{Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
-			out.Video = make([]byte, 0, displayBytes)
+			out.Video = make([]byte, 0, displayBytes+len(window))
 			for _, area := range areas {
 				out.Video = append(out.Video, s.mem[area[0]:area[1]]...)
 			}
+			out.Video = append(out.Video, window...)
 			return out, nil
 		}
 		if (p[0] != 0 && p[0] != old && p[0] != cmd) || (p[end] != 0 && p[end] != old && p[end] != cmd) {

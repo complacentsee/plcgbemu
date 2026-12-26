@@ -120,7 +120,10 @@ class SpecializationTests(unittest.TestCase):
         self.assertNotIn("GbData", lines)
         self.assertEqual(lines.count("GbFaultPC :="), 1)
         self.equivalent("fa 50 01 76", 2)
-        self.equivalent("3e 01 ea ff ff fa ff ff 76", 4)
+        # IE writes end the section to check the timer IRQ mask.
+        self.equivalent("3e 01 ea ff ff fa ff ff 76", 2)
+        self.equivalent("fa ff ff 76", 2)
+        self.equivalent("3e 01 ea fe ff fa fe ff 76", 4)
         self.equivalent("3e 01 ea 00 e0 76", 2)
         self.equivalent("3e 04 ea 07 ff 76", 2)
         self.equivalent("fa 00 a0 fa a0 fe 76", 3)
@@ -150,7 +153,8 @@ class SpecializationTests(unittest.TestCase):
         self.assertGreater(small["interpreted_steps"], default["interpreted_steps"])
         # Training preserves the entry that starts on the next scan.
         self.assertEqual(small["coverage_percent"], 85.0)
-        self.assertEqual(small["trace_entries"], 9)
+        # The guarded IE write adds a separate section during startup.
+        self.assertEqual(small["trace_entries"], 10)
         self.assertEqual(default["chained_sections"], 6)
         self.assertEqual(small["chained_sections"], 4)
 

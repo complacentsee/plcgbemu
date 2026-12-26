@@ -147,7 +147,7 @@ def bus(address, source=None, dest=A, *, banked=False, timed=False):
             or 0xC000 <= address < 0xE000
             or 0xFE00 <= address < 0xFEA0
             or 0xFF80 <= address < 0xFFFF
-            or address in (0xFF40, 0xFF42, 0xFF43, 0xFF47, 0xFF48, 0xFF49)
+            or address in (0xFF40, 0xFF42, 0xFF43, 0xFF47, 0xFF48, 0xFF49, 0xFF4A, 0xFF4B)
         ):
             raise d.Unsupported(f"unsupported {'read' if load else 'write'} at ${address:04X}")
         return [S(dest, mem(address)) if load else S(mem(address), source)]

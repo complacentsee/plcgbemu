@@ -358,7 +358,10 @@ def project(
         (
             "BeginRun",
             list(reset_lines(banked, timed, preloaded=rom_aot, buffered=buffered))
-            + (["GbPhase := 0;", "GbTicks := 0;"] if runtime else []),
+            + (
+                ["GbPhase := 0;", "GbTicks := 0;", "GbJoy := 0;", "GbRam := 0;", "GbTimer := 0;"]
+                if runtime else []
+            ),
         ),
         ("StepScan", main(target.schedule, preloaded=rom_aot, buffered=buffered).splitlines()),
         (

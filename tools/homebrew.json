@@ -1,0 +1,88 @@
+{
+  "mdsteele/gb-pong": {
+    "tree": "be8c382fa7cd8a78c472fce7f4d84b047d129a00",
+    "file": "gb-pong/pong.gb",
+    "rom_sha256": "0e9607ffd5de9589101884c7d677b6b99ec1dfdaca3a1e83df9a0788d94c3832",
+    "screen_sha256": "89049a029dfd36d71de27fdef2fb216a84d7606c53b0eb267302a1459b6350be",
+    "minimum": {
+      "pixels": 600,
+      "registers": 600,
+      "memory": 600,
+      "gameplay": 600
+    }
+  },
+  "Dwscdv3/DMG-Snake": {
+    "tree": "3c0e30e53201213e87f519778539a6a90a2df675",
+    "file": "DMG-Snake/snake.gb",
+    "rom_sha256": "8e339b4664a26b4a1d562be00365ee32ff9dd516f0f3805aac8ddbc752e1682a",
+    "release": "v0.1.1",
+    "screen_sha256": "501bacce8cfc386701c31bc4349d63f92b9373cc824ec9db0a9dcbe8f0e3f8d4",
+    "minimum": {
+      "pixels": 8,
+      "registers": 7,
+      "memory": 0,
+      "gameplay": 581
+    }
+  },
+  "colortelevision/gb-tictactoe": {
+    "tree": "d20409c58e4fa4a25ce5f07dbfd51de64d864c3c",
+    "file": "gb-tictactoe/tic.gb",
+    "rom_sha256": "2bcdf26a1858c63b2674dd416f9a08d4bf5c33e14bd82b688be0b01cb24d832a",
+    "screen_sha256": "7e61f3406ab93451846c95d8125a277dfeea532395aa5d52ecceda4539ed9d18",
+    "minimum": {
+      "pixels": 574,
+      "registers": 589,
+      "memory": 37,
+      "gameplay": 600
+    }
+  },
+  "hylyh/gameboy-helicopter": {
+    "tree": "422397ba1c8e55d8cf48f1ff51bd9db6767f5bb2",
+    "file": "gameboy-helicopter/helicopter.gb",
+    "rom_sha256": "8bdfe1261d58ceaabb1b2ddba2be244721e56cb9aca21fb04e1d8f487581daf7",
+    "screen_sha256": "c06df354dd98a888621d262a9f83a7ac6a005aff9b2738ecaaa9ec3498cf5cff",
+    "minimum": {
+      "pixels": 70,
+      "registers": 68,
+      "memory": 68,
+      "gameplay": 75
+    }
+  },
+  "49646a6974/GB-BUGS": {
+    "tree": "16b396495073c8fdbe5fd2c7d6052741b73b0ec4",
+    "file": "GB-BUGS/main.gb",
+    "rom_sha256": "43170927df7efa71e983af2c1a2f6403d4c733a46a12e40478ca7151b3489dd2",
+    "screen_sha256": "4e9e5cae348003551ec5057292b714c3afe384bb19a9527a78dfa957b13ce39b",
+    "minimum": {
+      "pixels": 600,
+      "registers": 514,
+      "memory": 0,
+      "gameplay": 600
+    }
+  },
+  "raulpy271/snake-game-gameboy": {
+    "tree": "7ccd91a1638f6625b615574960de04e8921f3c9d",
+    "file": "snake-game-gameboy/build/main.gb",
+    "rom_sha256": "e69e0758ae2d21b3f4794386558b2f62bfa24fc49c7c6cde440037357541958f",
+    "screen_sha256": "89c65a94cbcb70b7b14c9da703afcb27106260a9771ef3c666a5bd8f3cb64c7a",
+    "minimum": {
+      "pixels": 524,
+      "registers": 599,
+      "memory": 523,
+      "gameplay": 600
+    }
+  },
+  "tobiasvl/pocket-patrick": {
+    "tree": "16f3a45fa41cedce77cfc149cb3b61b5e9285c42",
+    "file": "patrick.gb",
+    "rom_sha256": "12311025217904b6a69068062519595e487945199e6260e0aa29328e80cc5655",
+    "release": "v1.1",
+    "screen_sha256": "5144907a5ae5c95a83f147ac12a4a7774f0ac982fcf89505983ef4cc98952d38",
+    "minimum": {
+      "pixels": 568,
+      "registers": 375,
+      "memory": 557,
+      "gameplay": 593
+    }
+  }
+}

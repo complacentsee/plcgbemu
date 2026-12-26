@@ -93,11 +93,25 @@ class DisplayTests(unittest.TestCase):
         m[0xFE00] = 0
         self.assertEqual(display.pixels(m)[0], 1)
 
-    def test_unsupported_window(self):
+    def test_window_map_coordinates_clipping_and_priority(self):
         m = bytearray(65536)
-        m[0xFF40] = 0xA1
-        with self.assertRaises(ValueError):
-            display.pixels(m)
+        m[0xFF40], m[0xFF47], m[0xFF48] = 0xF3, 0xE4, 0xE4
+        m[0xFF42], m[0xFF43] = 31, 15
+        m[0xFF4A], m[0xFF4B] = 1, 8
+        m[0x9C00], m[0x8010] = 1, 0x81
+        self.assertEqual(display.pixels(m)[160:169], bytes([0,1,0,0,0,0,0,0,1]))
+        m[0xFF4B] = 0
+        self.assertEqual(display.pixels(m)[160], 1)
+        m[0xFF4B] = 166
+        self.assertEqual(display.pixels(m)[319], 1)
+        m[0xFF4B] = 167
+        self.assertFalse(any(display.pixels(m)))
+        m[0xFF4B] = 7
+        m[0x8021] = 0xC0
+        m[0xFE00:0xFE04] = bytes([17,8,2,128])
+        self.assertEqual(display.pixels(m)[160:162], bytes([1,2]))
+        m[0xFF40] &= ~1
+        self.assertEqual(display.pixels(m)[160:162], bytes([2,2]))
 
     def test_tall_objects_even_tile_flip_and_clipping(self):
         m = bytearray(65536)

@@ -18,7 +18,7 @@ RESET = {
     "GbSP": 65534,
     "GbPC": ENTRY,
 }
-IO = {0xFF00: 48, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
+IO = {0xFF00: 0, 0xFF40: 145, 0xFF47: 252, 0xFF48: 255, 0xFF49: 255}
 
 
 class Machine:

@@ -124,3 +124,23 @@ func TestStreamStartsFreshOnce(t *testing.T) {
 		t.Fatalf("%d writes", v.writes)
 	}
 }
+
+func TestWindowCoordinatesFollowIncrementalFrames(t *testing.T) {
+	v := newPLC(513)
+	v.mem[0xff40] = 0xe1
+	v.mem[0xff4a], v.mem[0xff4b] = 100, 4
+	s := session{c: v, limit: time.Second}
+	got, err := s.attach(make([]byte, 32768))
+	if err != nil || !bytes.Equal(got.Video[displayBytes:], []byte{100, 4}) {
+		t.Fatal("window missing from refresh", err)
+	}
+	v.mem[0xff4b] = 17
+	got, err = s.advance(0)
+	if err != nil || got.Full || !bytes.Equal(got.Video[displayBytes:], []byte{100, 17}) {
+		t.Fatal("missed window movement", err)
+	}
+	v.mem[0xff4a] = -1
+	if _, err := s.advance(0); err == nil {
+		t.Fatal("accepted invalid coordinate")
+	}
+}

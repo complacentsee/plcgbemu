@@ -17,12 +17,15 @@ from .compiler import (
     REGS,
     SP,
     A,
+    bit,
     bus,
     extended,
+    half,
     high,
     lower,
     mask,
     pair,
+    set_pair,
 )
 from .ir import Branch, mem, value
 from .ir import Expr as E
@@ -33,15 +36,32 @@ LO, WORD = "GbLo", "GbWord"
 ADDR, DATA, WRITE = "GbAddr", "GbData", "GbWrite"
 OP, CB, SEL = "GbOp", "GbCb", "GbSelect"
 TICKS = "GbTicks"
-TAGS = (LO, WORD, DATA, WRITE, OP, CB, SEL, "GbPhase", "GbBatch", TICKS)
+TAGS = (
+    LO,
+    WORD,
+    DATA,
+    WRITE,
+    OP,
+    CB,
+    SEL,
+    "GbPhase",
+    "GbBatch",
+    TICKS,
+    "GbJoy",
+    "GbLines",
+    "GbRam",
+    "GbTimer",
+)
 BATCH = 8
-SIZES = d.SIZE | {0xE2: 1, 0xF2: 1, 0xE9: 1}
+SIZES = d.SIZE | {0x33: 1, 0x3B: 1, 0xE8: 2, 0xF8: 2, 0xF9: 1, 0xE2: 1, 0xF2: 1, 0xE9: 1}
 FAULT = "GbFault"
 
 
 def validate(rom):
-    if len(rom) != 32768 or any(rom[0x147:0x14A]) or rom[0x143] == 0xC0:
-        raise d.Unsupported("runtime requires a 32 KiB monochrome ROM-only cartridge")
+    # Two ROM banks and one 8 KiB RAM bank need no bank switching.
+    layouts = (b"\x00\x00\x00", b"\x02\x00\x02", b"\x03\x00\x02")
+    if len(rom) != 32768 or rom[0x147:0x14A] not in layouts or rom[0x143] == 0xC0:
+        raise d.Unsupported("runtime requires a 32 KiB DMG ROM-only or MBC1 with 8 KiB RAM")
 
 
 @dataclass
@@ -85,9 +105,7 @@ def checked_stack(actions, *, take=False):
 
 
 def push(lo, hi, after):
-    return checked_stack(
-        [S(SP, E("-", SP, 2)), S(mem(SP), lo), S(mem(E("+", SP, 1)), hi), *after]
-    )
+    return checked_stack([S(SP, E("-", SP, 2)), S(mem(SP), lo), S(mem(E("+", SP, 1)), hi), *after])
 
 
 def pop(actions):
@@ -96,6 +114,10 @@ def pop(actions):
 
 def clocks(op, cb=0):
     """SM83 clocks for a supported instruction, before taken-branch adjustments."""
+    if op in (0x33, 0x3B, 0xF9):
+        return 8
+    if op in (0xE8, 0xF8):
+        return 16 if op == 0xE8 else 12
     if op == 0xCB:
         if cb & 7 != 6:
             return 8
@@ -104,11 +126,7 @@ def clocks(op, cb=0):
         return 24
     if op in d.PUSH | d.RST or op in (0xC3, 0xC9, d.RETI, 0xEA, 0xFA, 0xF5):
         return 16
-    if (
-        SIZES[op] == 3
-        or op in d.POP
-        or op in (0x18, 0x34, 0x35, 0x36, 0xE0, 0xF0, 0xF1)
-    ):
+    if SIZES[op] == 3 or op in d.POP or op in (0x18, 0x34, 0x35, 0x36, 0xE0, 0xF0, 0xF1):
         return 12
     if op in d.PAIR_STEP | d.PAIR_INDIRECT | d.RET or op in (
         0x09,
@@ -128,12 +146,68 @@ def tick(n):
     return S(TICKS, E("+", TICKS, n))
 
 
+def timer_edges(offset=0):
+    # The low ten divider bits determine the phase of the 4096 Hz clock.
+    elapsed = E("+", mask("GbPhase", 1023), E("+", TICKS, offset))
+    return E("/", mask(elapsed, -1024), 1024)
+
+
+def sample_timer(offset=0):
+    # Free-running TIMA with zero reload, no timer IRQ delivery.
+    count = E("+", mem(0xFF05), E("-", timer_edges(offset), "GbTimer"))
+    return [
+        Branch(
+            E("=", mem(0xFF07), 4),
+            [
+                Branch(E(">", count, 255), [S(mem(0xFF0F), E("OR", mem(0xFF0F), 4))], []),
+                S(mem(0xFF05), mask(count)),
+                S("GbTimer", timer_edges(offset)),
+            ],
+            [],
+        )
+    ]
+
+
+def timer_write():
+    """Only a zero-reload, interrupt-masked 4096 Hz counter is supported."""
+    running = E("=", mem(0xFF07), 4)
+    bad_config = E("OR", E("<>", mem(0xFF06), 0), E("<>", mask(mem(0xFFFF), 4), 0))
+    start = [Branch(bad_config, [S(FAULT, 6)], [S("GbTimer", timer_edges())])]
+    configure = [
+        S(DATA, mask(DATA, 7)),
+        Branch(E("=", DATA, 4), start, [Branch(E(">", DATA, 4), [S(FAULT, 6)], [])]),
+    ]
+    reset_div = [
+        Branch(running, [S(FAULT, 6)], []),
+        S(DATA, 0),
+        S("GbPhase", mask(E("-", 0, TICKS), 65535)),
+    ]
+    # Commit pending increments before changing TIMA or disabling TAC.
+    return [
+        *sample_timer(),
+        Branch(E("=", WRITE, 0xFF04), reset_div, []),
+        Branch(
+            E("=", WRITE, 0xFF06),
+            [
+                Branch(E("AND", running, E("<>", DATA, 0)), [S(FAULT, 6)], []),
+            ],
+            [],
+        ),
+        Branch(E("=", WRITE, 0xFF07), configure, []),
+    ]
+
+
 def read_port(offset):
     # Sample DIV at the data read. Translated code includes the constant
     # clocks of earlier instructions in the same section in this offset.
     divider = high(E("+", "GbPhase", E("+", TICKS, offset)))
     # LDH reads use the same active-low joypad rows as the static compiler.
     return [
+        Branch(
+            E("OR", E("=", ADDR, 0xFF05), E("=", ADDR, 0xFF0F)),
+            [*sample_timer(offset), S(DATA, mem(ADDR))],
+            [],
+        ),
         Branch(E("=", ADDR, 0xFF04), [S(DATA, divider)], []),
         Branch(E("=", ADDR, 0xFF00), bus(0xFF00, dest=DATA), []),
         Branch(
@@ -161,7 +235,7 @@ def plain_ram(address):
         0x8000 <= address < 0xA000
         or 0xC000 <= address < 0xE000
         or 0xFE00 <= address < 0xFEA0
-        or 0xFF80 <= address < 0x10000
+        or 0xFF80 <= address < 0xFFFF
     )
 
 
@@ -169,7 +243,13 @@ def access(address, source=None, dest=A, *, offset=0):
     # Defer writes until after the opcode so DMA and display logging have
     # one common site. Capture the address before post-incrementing HL.
     if source is not None:
-        return [S(WRITE, address), S(DATA, source)]
+        # Zero marks "no pending write". $0000 and $0001 address the
+        # same RAM gate on MBC1 and are both inert on ROM-only carts.
+        return [
+            S(WRITE, address),
+            S(DATA, source),
+            Branch(E("=", WRITE, 0), [Branch(E("<>", mem(0x147), 0), [S(WRITE, 1)], [])], []),
+        ]
     # Most loads read ROM, VRAM or work RAM. Keep the echo, unusable
     # gap and I/O checks off those paths. Echo reads use the original
     # work RAM byte, even when the shadow address contains stale data.
@@ -183,14 +263,18 @@ def access(address, source=None, dest=A, *, offset=0):
                 Branch(within(ADDR, 0xFF00, 0xFF80), read_port(offset), []),
                 Branch(within(ADDR, 0xFEA0, 0xFF00), [S(DATA, 255)], []),
             ],
-            [Branch(within(ADDR, 0xA000, 0xC000), [S(DATA, 255)], [])],
+            [
+                Branch(
+                    E("AND", within(ADDR, 0xA000, 0xC000), E("=", "GbRam", 0)), [S(DATA, 255)], []
+                )
+            ],
         ),
         S(dest, DATA),
     ]
 
 
 def write_bus():
-    # Ignore writes to an inert ROM-only cartridge, the absent cartridge RAM
+    # Ignore writes to an inert ROM-only cartridge, disabled cartridge RAM
     # and the unusable gap above OAM. Audio registers are silent latches.
     writable = E(
         "OR",
@@ -199,64 +283,81 @@ def write_bus():
     )
     return [
         Branch(
-            writable,
+            E("OR", writable, E("AND", within(WRITE, 0xA000, 0xC000), E("=", "GbRam", 1))),
             [
-                Branch(
-                    within(WRITE, 0xE000, 0xFE00), [S(WRITE, E("-", WRITE, 0x2000))], []
-                ),
+                Branch(within(WRITE, 0xE000, 0xFE00), [S(WRITE, E("-", WRITE, 0x2000))], []),
                 Branch(E("=", WRITE, 0xFF00), [S(DATA, mask(DATA, 48))], []),
+                Branch(within(WRITE, 0xFF04, 0xFF08), timer_write(), []),
                 Branch(
-                    E("=", WRITE, 0xFF04),
-                    [S(DATA, 0), S("GbPhase", mask(E("-", 0, TICKS), 65535))],
+                    E("=", WRITE, 0xFFFF),
+                    [
+                        Branch(
+                            E("AND", E("=", mem(0xFF07), 4), E("<>", mask(DATA, 4), 0)),
+                            [S(FAULT, 6)],
+                            [],
+                        ),
+                    ],
                     [],
                 ),
-                Branch(
-                    E("AND", E("=", WRITE, 0xFF07), E("<>", mask(DATA, 4), 0)),
-                    [S(FAULT, 6)],
-                    [],
-                ),
+                Branch(E("=", WRITE, 0xFF0F), sample_timer(), []),
                 S(mem(WRITE), DATA),
                 Branch(E("=", WRITE, 0xFF46), bus(0xFF46, DATA), []),
             ],
-            [],
-        )
-    ]
-
-
-def interrupt():
-    # A long request may have run past VBlank. Deliver its pending
-    # event immediately instead of moving the divider backwards.
-    ready = E("AND", E("=", "GbIME", 1), E("=", mask(mem(0xFFFF), 1), 1))
-    return [
-        Branch(
-            E("=", mask(mem(0xFF40), 128), 0),
-            [S(FAULT, 3)],
             [
                 Branch(
-                    ready,
-                    push(
-                        mask(PC),
-                        high(PC),
-                        [
-                            Branch(E("<", TICKS, FRAME), [S(TICKS, FRAME)], []),
-                            S("GbPhase", mask(E("+", "GbPhase", TICKS), 65535)),
-                            S(TICKS, 20),  # interrupt entry
-                            S(mem(0xFF04), high("GbPhase")),
-                            S(mem(0xFF0F), mask(mem(0xFF0F), 254)),
-                            S("GbIME", 0),
-                            S(PC, d.VBLANK),
-                            S("GbHalted", 0),
-                        ],
-                    ),
-                    [S(FAULT, 6)],
+                    E("AND", E("<", WRITE, 0x2000), E("<>", mem(0x147), 0)),
+                    [bit("GbRam", E("=", mask(DATA, 15), 10))],
+                    [],
                 )
             ],
         )
     ]
 
 
+def interrupt():
+    # Inputs change once per request. A selected P1 line falling while
+    # asleep wakes the guest before this request's VBlank. Its next HALT
+    # consumes that VBlank without requesting another host input.
+    joy = E("<>", mask(mem(0xFFFF), 16), 0)
+    falling = mask(E("AND", "GbLines", E("XOR", DATA, 15)), 15)
+    ready = E("AND", E("=", "GbIME", 1), E("=", mask(mem(0xFFFF), 1), 1))
+    # A long request may have run past VBlank. Deliver its pending
+    # event immediately instead of moving the divider backwards.
+    blank = [
+        Branch(E("<", TICKS, FRAME), [S(TICKS, FRAME)], []),
+        *sample_timer(),
+        S("GbTimer", 0),
+        S("GbPhase", mask(E("+", "GbPhase", TICKS), 65535)),
+        S(TICKS, 20),
+        S(mem(0xFF04), high("GbPhase")),
+        S(mem(0xFF0F), mask(mem(0xFF0F), 254)),
+        S(PC, d.VBLANK),
+    ]
+    edge = [tick(20), S(mem(0xFF0F), mask(mem(0xFF0F), 239)), S(PC, 0x60)]
+    dispatch = [
+        S("GbJoy", 0),
+        Branch(
+            joy, [*bus(0xFF00, dest=DATA), Branch(E("<>", falling, 0), [S("GbJoy", 1)], [])], []
+        ),
+        Branch(E("=", "GbJoy", 1), edge, blank),
+        S("GbIME", 0),
+        S("GbHalted", 0),
+    ]
+    return [
+        Branch(
+            E("=", mask(mem(0xFF40), 128), 0),
+            [S(FAULT, 3)],
+            [Branch(ready, push(mask(PC), high(PC), dispatch), [S(FAULT, 6)])],
+        )
+    ]
+
+
 def parked():
-    return [S("GbHalted", 1), S("GbYield", 1)]
+    return [
+        S("GbHalted", 1),
+        Branch(E("<>", mask(mem(0xFFFF), 16), 0), bus(0xFF00, dest="GbLines"), []),
+        S("GbYield", E("-", 1, "GbJoy")),
+    ]
 
 
 def control(op):
@@ -332,10 +433,25 @@ def opcode(op, size, prior=0):
         return control(op)
     if op == 0xCB:
         return prefix()
+    if op in (0x33, 0x3B):
+        return [S(SP, mask(E("+" if op == 0x33 else "-", SP, 1), 65535))]
+    if op in (0xE8, 0xF8):
+        # ADD SP,e8 and LD HL,SP+e8 use the unsigned low byte for H/C.
+        result = mask(E("+", SP, DATA), 65535)
+        return [
+            S(NZ, 1),
+            half(E(">", E("+", mask(SP, 15), mask(LO, 15)), 15)),
+            bit(CY, E(">", E("+", mask(SP), LO), 255)),
+            S(DATA, LO),
+            Branch(E(">", LO, 127), [S(DATA, E("-", LO, 256))], []),
+            *([S(SP, result)] if op == 0xE8 else set_pair("HL", result)),
+        ]
+    if op == 0xF9:
+        return [S(SP, pair("HL"))]
     if op == 0x31:
         return [
             Branch(
-                E("OR", within(WORD, 0xC000, 0xE001), within(WORD, 0xFF80, 0xFFFF)),
+                E("OR", within(WORD, 0xC000, 0xE001), within(WORD, 0xFF80, 0x10000)),
                 [S(SP, WORD)],
                 [S(FAULT, 4)],
             )
@@ -363,32 +479,85 @@ def opcode(op, size, prior=0):
 
 
 def hram():
-    # A short optional LD A,page precedes the standard DMA routine.
+    """Recognize complete DMA routines only. Never dispatch arbitrary HRAM."""
+
+    def byte(n):
+        return mem(E("+", PC, n))
+
+    def matches(pattern, actions):
+        # Check extent separately. Logix expressions need not short circuit.
+        checks = [E("=", byte(i), b) for i, b in enumerate(pattern) if b is not None]
+        while len(checks) > 1:
+            checks = [E("AND", a, b) for a, b in zip(checks[::2], checks[1::2])] + (
+                checks[-1:] if len(checks) % 2 else []
+            )
+        valid = Branch(checks[0], actions, [S(FAULT, 7)])
+        return [Branch(E("<", PC, 0x10000 - len(pattern)), [valid], [S(FAULT, 7)])]
+
+    def transfer(page):
+        return [
+            Branch(E(">", TICKS, 1073741824), [S(TICKS, E("-", TICKS, 536870912))], []),
+            tick(672),
+            *bus(0xFF46, page),
+            S(A, 0),
+            S(NZ, 0),
+            S(NH, 64),
+        ]
+
     stub = d.DMA_STUB
-    # Collapsed DMA stub: LDH, LD, 40 DEC/JR pairs (last untaken), RET.
-    # Limit the counter on this unusually long path even for the largest
-    # scan budget. Keep the low divider bits and the pending VBlank.
-    body = [
-        Branch(E(">", TICKS, 1073741824), [S(TICKS, E("-", TICKS, 536870912))], []),
-        tick(672),
-        *bus(0xFF46, A),
-        S(A, 0),
-        S(NZ, 0),
-        S(NH, 64),
-        *control(0xC9),
-    ]
-    for n in reversed(range(len(stub))):
-        body = [Branch(E("=", mem(E("+", PC, n)), stub[n]), body, [S(FAULT, 7)])]
+    plain = matches(stub, [*transfer(A), *control(0xC9)])
+    immediate = matches([0x3E, None, *stub], [tick(8), *transfer(byte(1)), *control(0xC9)])
+    # LDH A,[page byte] / OR A / RET Z. The nonzero path falls into DMA.
+    conditional = matches(
+        [0xF0, None, 0xB7, 0xC8, *stub],
+        [
+            Branch(
+                within(byte(1), 0x80, 0xFF),
+                [
+                    S(A, mem(E("+", 0xFF00, byte(1)))),
+                    S(NZ, A),
+                    S(NH, 0),
+                    S(CY, 0),
+                    Branch(E("=", A, 0), [tick(36)], [tick(24), *transfer(A)]),
+                    *control(0xC9),
+                ],
+                [S(FAULT, 7)],
+            )
+        ],
+    )
+    # PUSH AF / LD A,page / DMA wait / POP AF / RETI. Preserve the
+    # stack writes as well as the register and IME effects.
+    saved = matches(
+        [0xF5, 0x3E, None, *stub[:-1], 0xF1, d.RETI],
+        [
+            *opcode(0xF5, 1),
+            Branch(
+                E("=", FAULT, 0),
+                [
+                    tick(36),
+                    *transfer(byte(2)),
+                    *opcode(0xF1, 1),
+                    *control(d.RETI),
+                ],
+                [],
+            ),
+        ],
+    )
     return [
         Branch(
-            within(PC, 0xFF80, 0xFFFF - len(stub) + 1),
+            within(PC, 0xFF80, 0x10000 - len(stub)),
             [
                 Branch(
                     E("=", mem(PC), 0x3E),
-                    [tick(8), S(A, mem(E("+", PC, 1))), S(PC, E("+", PC, 2))],
-                    [],
-                ),
-                Branch(E("<", PC, 0x10000 - len(stub)), body, [S(FAULT, 7)]),
+                    immediate,
+                    [
+                        Branch(
+                            E("=", mem(PC), 0xF0),
+                            conditional,
+                            [Branch(E("=", mem(PC), 0xF5), saved, plain)],
+                        )
+                    ],
+                )
             ],
             [S(FAULT, 1)],
         )
@@ -422,7 +591,6 @@ def step():
                         S(WRITE, 0),
                         S(OP, mem(PC)),
                         Case(mask(OP, 0xF0), pages),
-                        # Address zero is an inert ROM write in this profile.
                         Branch(E("<>", WRITE, 0), write_bus(), []),
                     ],
                     hram(),

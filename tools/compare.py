@@ -115,8 +115,7 @@ def check_halt(registers, s, update):
         raise AssertionError(f"update {update}: HALT Z/C mismatch")
 
 
-def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
-    machine = Machine(rom, schedule)
+def reference(rom, folder):
     cart = folder / "test.gb"
     cart.write_bytes(rom)
     # Original entry shim. Initialize the modeled registers and LCD, then unmap.
@@ -136,6 +135,12 @@ def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
         color_palette=(0xFFFFFF, 0xAAAAAA, 0x555555, 0),
     )
     ref.set_emulation_speed(0)
+    return ref
+
+
+def compare(rom, frames, folder, schedule=DEFAULT.schedule, buttons=None):
+    machine = Machine(rom, schedule)
+    ref = reference(rom, folder)
     try:
         previous = synchronize(ref, machine, rom)
         last = 0

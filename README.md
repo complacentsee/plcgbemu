@@ -25,7 +25,9 @@ Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/fros
 
 ## Try runtime dispatch
 
-For a 32 KiB monochrome ROM-only cartridge with computed jumps, try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
+The [homebrew compatibility suite](docs/homebrew.md) covers seven games, with separate measurements for rendered pixels, gameplay state, memory and registers.
+
+For a 32 KiB DMG cartridge with computed jumps (ROM-only or MBC1 with one 8 KiB RAM bank), try the experimental `--runtime` mode. It generates a bounded SM83 interpreter in Structured Text. Static translation remains the default. You can test the alternate path with Orbit.
 
 ```sh
 python3 -m examples.orbit
@@ -171,6 +173,6 @@ With `--emit`, each passing sample gets a separate folder with `PlcGbEmu.L5X`, a
 
 Compatibility checks, traces and PyBoy comparisons share the same input notation. Use `--keys "R.A."` for Right, release, A, release. Letters `R L U D A B S T` correspond to bits 0 through 7, with S for Select and T for Start. Use `--buttons "11 00"` for simultaneous Right+A followed by release. The browser accepts arrow keys, Z, X, left Shift and Enter, or the on-screen controls.
 
-The supported DMG profiles cover 32 KiB ROM-only and a [64 KiB MBC1 subset](docs/design.md#banked-cartridges). Frames use LCD polling or HALT with VBlank and an optional timer. The viewer supports a background and 8×8 or 8×16 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The v19 and L62 profiles have offline coverage only.
+The supported DMG profiles cover 32 KiB ROM-only, 32 KiB MBC1 with 8 KiB session RAM in runtime mode, and a [64 KiB MBC1 subset](docs/design.md#banked-cartridges). Frames use LCD polling or HALT with VBlank and an optional timer. The viewer supports a scrolling background, a window and 8×8 or 8×16 sprites. [Target profiles](docs/design.md#target-profiles) configure controller metadata and scan budgets separately from guest compatibility. The default targets the L61 on v20. The v19 and L62 profiles have offline coverage only.
 
 The project omits audio, cartridge RAM, interrupts during active execution, cycle timing and a full pixel processor. It does not include a third-party cartridge, boot ROM, firmware or controller emulator. Generated Logix files embed the selected cartridge. Keep those outputs private.

@@ -1,0 +1,68 @@
+# Homebrew compatibility replays
+
+The seven replays run offline with sound disabled. Supply your own local copies. The [manifest](../tools/homebrew.json) pins the ROM bytes, records upstream Git tree IDs and sets the regression thresholds. The repository contains no third-party game files. Each PyBoy run uses a temporary directory and starts without a save.
+
+| Upstream | Path under the cartridge directory | Source |
+|---|---|---|
+| [gb-pong](https://github.com/mdsteele/gb-pong) | `gb-pong/pong.gb` | Assemble as below |
+| [DMG-Snake](https://github.com/Dwscdv3/DMG-Snake/releases/tag/v0.1.1) | `DMG-Snake/snake.gb` | Release v0.1.1 |
+| [gb-tictactoe](https://github.com/colortelevision/gb-tictactoe) | `gb-tictactoe/tic.gb` | Assemble as below |
+| [Helicopter](https://github.com/hylyh/gameboy-helicopter) | `gameboy-helicopter/helicopter.gb` | Repository binary |
+| [GB Bugs](https://github.com/49646a6974/GB-BUGS) | `GB-BUGS/main.gb` | Repository binary |
+| [Snake](https://github.com/raulpy271/snake-game-gameboy) | `snake-game-gameboy/build/main.gb` | Repository binary |
+| [Pocket Patrick](https://github.com/tobiasvl/pocket-patrick/releases/tag/v1.1) | `patrick.gb` | Release v1.1 |
+
+For the two assembly builds, run these commands with RGBDS 0.5.2 from the parent of the two source directories. The Pong link order affects its addresses.
+
+```sh
+(
+  cd gb-pong || exit
+  for unit in bgdata header interrupt main memory objdata
+  do
+    rgbasm -o "$unit.o" "src/$unit.asm" || exit
+  done
+  rgblink -o pong.gb bgdata.o header.o interrupt.o main.o memory.o objdata.o &&
+    rgbfix -v -p 0 pong.gb
+)
+(
+  cd gb-tictactoe || exit
+  rgbasm -h -o tic.o src/main.asm &&
+    rgblink -t -w -o tic.gb tic.o &&
+    rgbfix -v -p 0 -t TICTACTOE -c tic.gb
+)
+```
+
+Run from this project's root in the environment used for the other reference checks.
+
+```sh
+python3 -m pip install --only-binary=:all: pyboy==2.9.1
+python3 -m tools.homebrew /path/to/cartridges
+python3 -m tools.homebrew /path/to/cartridges --game gb-pong
+python3 -m tools.homebrew /path/to/cartridges --acd acd
+```
+
+The optional last command also mints and exports each buffered L61 v20 ROM-AOT project, checks tags, routines and cartridge tables, and checks for dangling references. It uses 64 profiled sections except for GB Bugs. The latter busy-polls Start before its first HALT, so its test holds Start on reset, skips neutral-input profiling and raises the scan limit to 1,280. Startup used 1,066 scans. The default viewer's neutral reset still cannot boot this game.
+
+## Measured agreement
+
+Each row shows matches out of 600 consecutive samples. The two PLC execution models agreed on memory, guest registers, interrupt state, clock state, block counts and scans throughout all seven runs. The table compares the model with independent PyBoy execution.
+
+| Game | Pixels | Gameplay | Sampled memory | Registers | Gameplay field |
+|---|---:|---:|---:|---:|---|
+| gb-pong | 600 | 600 | 600 | 600 | All sprite records |
+| DMG-Snake | 8 | 581 | 0 | 7 | Direction, previous direction, head, tail, length |
+| Tic-Tac-Toe | 574 | 600 | 37 | 589 | Cursor, board and move count |
+| Helicopter | 70 | 75 | 68 | 68 | Helicopter coordinates |
+| GB Bugs | 600 | 600 | 0 | 514 | Player sprite |
+| Snake | 524 | 600 | 523 | 599 | Snake sprite |
+| Pocket Patrick | 568 | 593 | 557 | 375 | Marker, player, level, remaining tiles and steps |
+
+The [runner](../tools/homebrew.py) aligns once at startup using a cartridge-specific number of model waits and the reference HALT address. It excludes three warmup samples. Each subsequent input advances PyBoy by one display tick and the model by one request. It never searches for matching pixels or realigns after a mismatch. The LCD shows the previous snapshot. A pixel match requires equality at all 23,040 positions. Memory covers VRAM, WRAM, OAM, selected LCD registers, HRAM and IE. Register checks include PC, SP, A–E, HL and Z/C. Gameplay compares the named fields independently, including when the rest of memory differs.
+
+* Pong matched every check. GB Bugs matched every image and player record, but its startup counter in WRAM differed from the start of sampling.
+* Tic-Tac-Toe plays both sides through a five-move win and checks the winner in both runs. Loading the board and updating window text can span multiple reference ticks.
+* DMG-Snake now leaves the seed wait. Different DIV samples put food on different tiles. The reference can still be drawing while the model is parked. Snake's player sprite tracked exactly even when the generated fruit differed.
+* Helicopter diverged when the first building was regenerated. DIV changed its height and a redraw spanned several PyBoy ticks. This is the weakest movement match.
+* Pocket Patrick initialized its cartridge RAM and progressed from 28 to 19 remaining tiles. Cartridge RAM is session-local. Reset clears it even for the battery-backed header.
+
+A passing replay means the pinned screen sequence is unchanged and agreement has stayed at or above the recorded thresholds. Review changes to those baselines against PyBoy before updating them. The synthetic tests in `tests/test_homebrew.py` run in ordinary CI without cartridges. These offline results do not establish PLC fit, scan time or physical playability.

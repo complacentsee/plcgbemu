@@ -91,7 +91,10 @@ class RuntimeTests(unittest.TestCase):
             ("31 fe ff f1", 4),
             ("31 00 80", 4),
             ("cd 80 ff", 7),
-            ("3e 04 e0 07", 6),
+            ("3e 05 e0 07", 6),
+            ("3e 04 e0 07 e0 ff", 6),
+            ("3e 04 e0 07 e0 04", 6),
+            ("3e 01 e0 06 3e 04 e0 07", 6),
             ("3e 01 e0 ff fb af e0 40 76 00", 3),
         ]:
             with self.subTest(code=code):

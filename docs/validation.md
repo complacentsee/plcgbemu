@@ -135,7 +135,7 @@ Each build ran three times on a paced L61 emulator, rotating the order and resto
 | Previous ROM build (`cc0b78b`) | 4.170 ms | 7.993 ms | 4.108 ms |
 | Direct entries and deferred assignments | 3.880 ms | 8.527 ms | 3.771 ms |
 
-Against the previous ROM build the gameplay median fell 7.0% and the held-out median fell 8.2%. Comparing the median time at each individual gameplay update, 137 of 160 updates ran faster. The gameplay p95 rose 6.7%. The new run medians ranged from 3.814 to 4.146 ms, so the aggregate improvement should be treated as an emulator estimate. The ROM path remains opt-in pending physical timing and memory measurements.
+Against the previous ROM build the gameplay median fell 7.0% and the held-out median fell 8.2%. Comparing the median time at each individual gameplay update, 137 of 160 updates ran faster. The gameplay p95 rose 6.7%. The new run medians ranged from 3.814 to 4.146 ms, so the aggregate improvement should be treated as an emulator estimate. The ROM path remains opt-in. The [physical L61 comparison](#physical-l61-rom-profile) below measures a larger ROM build.
 
 The ACD round trip and Studio 20.01 export passed. The 725- and 1,600-update replays matched without controller faults. Full guest memory matched over CIP after startup and reset. Offline testing compared all 211 entry points with and without deferred assignments in 128 states each. Orbit, Orbit Tall and Frost also matched at one and 16 blocks per scan. The public tests include a scan boundary inside a loop, every accumulator value across two comparisons and guards with live flag or memory dependencies.
 
@@ -155,7 +155,28 @@ Each project ran four 725-update replays from fresh checkpoints on a paced L61 v
 
 In this sample the larger build reduced gameplay p95 by 22.0%, median time by 4.1% and mean time by 8.0%. Comparing the median at each update across the four repeats, 134 of 160 were faster, including all eight previously selected slow updates. The p95 reduction was 13.2% on held-out gameplay and 6.3% on the alternate replay. These timings depend on the workload and host load. The larger budget requires explicit selection with `--runtime --rom-aot --hot-blocks 576`.
 
-The project passed ACD round trip, reference checks and Studio 20.01 export verification. All emulated replays matched with zero major or minor faults. The full 65,536-byte CIP snapshot matched after startup and after reset. Offline checks covered all 327 dispatch entries in 128 states each and verified `tools.runtime_cost --per-update` against execution on all 100 held-out updates for both budgets. Physical L61 timing and memory use for the ROM builds remain untested.
+The project passed ACD round trip, reference checks and Studio 20.01 export verification. All emulated replays matched with zero major or minor faults. The full 65,536-byte CIP snapshot matched after startup and after reset. Offline checks covered all 327 dispatch entries in 128 states each and verified `tools.runtime_cost --per-update` against execution on all 100 held-out updates for both budgets.
+
+### Physical L61 ROM profile
+
+A dedicated 1756-L61/B running 20.12.79 first replayed the installed 384-section runtime build at `04c07d5` without `--rom-aot`. The replacement at `51bb4a6` used `--runtime --rom-aot --hot-blocks 576`. Both used the same private 32 KiB cartridge, 619 training inputs, 50% system overhead setting and fast CIP client. This comparison measures the combined compiler changes. The emulator comparison above isolates the larger profile and its dispatch layout more closely.
+
+The PLC and link columns cover gameplay updates 560–719 of a 725-update replay. The PLC reports `FrameUs` over CIP. Link throughput includes the time spent waiting for the controller. Chrome then held Down for 100 more updates. Browser FPS and p95 draw intervals use the 99 gaps between those draws. Chrome targeted 30 FPS except in the last run.
+
+| Build and run | Median PLC | p95 PLC | Link updates/s | Browser FPS | Draw p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 384, before download | 22.364 ms | 36.223 ms | 28.00 | 28.76 | 44.0 ms |
+| 576, fresh download | 19.815 ms | 33.435 ms | 30.27 | 28.88 | 44.2 ms |
+| 576, reset | 19.784 ms | 33.579 ms | 29.40 | 28.18 | 47.0 ms |
+| 576, reset with 60 FPS target | 19.816 ms | 33.338 ms | 30.67 | 29.23 | 47.9 ms |
+
+Taking the median of the three new runs for each statistic, PLC time fell **11.4% at the median** and **7.7% at p95**. The median time at each of the 160 updates beat the corresponding baseline time. Over the 100 updates outside training, p95 fell from 30.595 to 26.778 ms. Percentiles use nearest rank.
+
+The median request count stayed at two per gameplay update. At the 60 FPS setting, the average draw interval included 20.45 ms of PLC execution and another 13.76 ms across communication, viewer work and pacing. These browser samples show little change in delivered FPS.
+
+With the viewer disconnected, the controller reported 131,906 free DINTs before replacement and 15,318 afterward in the 524,288-DINT user memory pool. That leaves **59.84 KiB free** out of 2,048 KiB. Usage rose from 74.84% to 97.08%, an increase of 455.42 KiB. This includes the project and controller overhead. Check available memory before selecting this profile.
+
+The four routines matched the Studio 20.01 export after download. The baseline replay, all three 725-update replays on the new build and a separate 1,600-update replay on that build matched the reference program counter, block and scan counts, display data and final 64 KiB memory snapshots. All 400 browser draws matched the expected pixels. No guest, major or minor controller faults were reported.
 
 ### Ladder branch experiment
 

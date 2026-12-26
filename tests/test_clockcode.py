@@ -178,8 +178,8 @@ class ClockCodeTests(unittest.TestCase):
         self.assertEqual(m.mem[0xFE08], 21)
 
     def test_bounded_loop_and_window_tail(self):
-        m = self.compare(cartridge("05 20 fd 76"), GbB=9)
-        self.assertEqual((m.state["GbStride"], m.state["GbB"]), (128, 1))
+        m = self.compare(cartridge("05 20 fd 76"), GbB=17)
+        self.assertEqual((m.state["GbStride"], m.state["GbB"]), (256, 1))
         self.assertEqual(m.state["GbPC"], 256)
         # A write to WRAM is visible to the next instruction in the
         # same group, while the I/O store at the end goes via the bus.
@@ -207,6 +207,94 @@ class ClockCodeTests(unittest.TestCase):
             setup=overflow,
             compiled=False,
         )
+
+    def test_timer_period_and_exact_edge(self):
+        def setup(m):
+            m.mem[0xFF05] = 254
+
+        # Each trip costs 16 dots. Enter low and leave low after a
+        # full period, or reach a falling edge at the window limit.
+        rom = cartridge("05 20 fd 76")
+        for bit in (8, 32, 128, 512):
+            duration = min(2 * bit, 256)
+            phase = 65536 - duration
+            with self.subTest(bit=bit):
+                m = self.compare(
+                    rom,
+                    GbB=18,
+                    setup=setup,
+                    GbTimerBit=bit,
+                    GbClockHigh=phase & bit,
+                    GbPhase=phase,
+                )
+                self.assertEqual(
+                    (m.state["GbStride"], m.state["GbPhase"]), (duration, 0)
+                )
+                self.assertEqual((m.mem[0xFF05], m.state["GbClockHigh"]), (255, 0))
+
+    def test_fast_timer_loads_and_overflow(self):
+        def setup(m):
+            m.mem[0xFF05] = 23
+
+        # The clock starts low, rises four dots later, falls at dot
+        # twelve and is low again at the end of the second load.
+        m = self.compare(
+            cartridge("7e 46 76"),
+            setup=setup,
+            GbH=255,
+            GbL=5,
+            GbTimerBit=8,
+            GbPhase=65524,
+            GbClockHigh=0,
+        )
+        self.assertEqual((m.state["GbA"], m.state["GbB"], m.mem[0xFF05]), (23, 24, 24))
+
+        def overflow(m):
+            m.mem[0xFF05] = 255
+
+        # With overflow pending, cross the rising edge but leave the
+        # trip ending exactly on the falling edge to the scheduler.
+        m = self.compare(
+            cartridge("05 20 fd 76"),
+            setup=overflow,
+            GbB=8,
+            GbTimerBit=32,
+            GbPhase=0,
+            GbClockHigh=0,
+        )
+        self.assertEqual(
+            (m.state["GbStride"], m.state["GbClockHigh"], m.mem[0xFF05]), (48, 32, 255)
+        )
+
+    def test_search_and_lcd_off_limits(self):
+        rom = cartridge("05 20 fd 76")
+        # A long group starting in sprite search must stop before the
+        # earliest HBlank even if the previous line had a large penalty.
+        m = self.compare(rom, GbB=25, GbDot=8, GbMode=2, GbBlank=332)
+        self.assertEqual((m.state["GbDot"], m.state["GbMode"]), (248, 3))
+
+        def off(m):
+            m.mem[0xFF40] = 0
+
+        m = self.compare(rom, setup=off, GbB=25, GbLine=0, GbDot=0, GbMode=0)
+        self.assertEqual((m.state["GbStride"], m.state["GbB"]), (128, 17))
+
+    def test_long_window_reaches_quiet_poll(self):
+        # A 256-dot window starting at dot 240 would otherwise carry
+        # nine complete trips past HBlank into the following line.
+        rom = cartridge("f0 80 a7 28 fb 76")
+        full, fast = model(rom), model(rom, (256,))
+        for m in (full, fast):
+            m.state.update(GbPC=256, GbLine=5, GbMode=3, GbDot=240, GbBlank=252)
+            m.mem[0xFF41] = 131
+            m.mem[0xFF44] = 5
+            m.mem[0xFFFF] = 0
+        for expected in (140, 476):
+            fast.cycle_step(fast.state)
+            self.assertEqual(fast.state["GbStride"], expected)
+            for _ in range(expected // 4):
+                full.cycle_step(full.state)
+            check_boundary(full, fast, expected)
 
     def test_stack_transfers_inside_window(self):
         rom = cartridge("00 cd 10 01 76")
@@ -324,7 +412,7 @@ class ClockCodeTests(unittest.TestCase):
             if reg is None:
                 continue
             for initial, left, source, dots in [
-                (0, 160, 0x40, 128),
+                (0, 160, 0x40, 256),
                 (2, 160, 0xC0, 16),
                 (17, 8, 0xE0, 32),
                 (9, 31, 0xC0, 112),

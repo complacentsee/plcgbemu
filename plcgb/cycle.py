@@ -894,6 +894,15 @@ def halted_row():
     )
 
 
+# Late HBlank starts beyond the longest modeled sprite penalty.
+IDLE_DOT = 380
+POLL_DOTS = 28
+
+
+def poll_clock_idle():
+    return both(eq(mask(STAT, 120), 0), eq("GbTimerBit", 0))
+
+
 def idle_stride(banked=False):
     """Cross one visible row only when the guest cannot observe its interior.
 
@@ -902,7 +911,7 @@ def idle_stride(banked=False):
     takes 16 or 17 complete trips (448 or 476 dots), keeping its exact phase.
     Stop in HBlank at the latest on line 143, before the VBlank interrupt.
     """
-    quiet = both(eq(mask(STAT, 120), 0), eq("GbTimerBit", 0))
+    quiet = poll_clock_idle()
     devices = either("GbReload", either("GbDma", "GbSerial"))
     ready = either(either(WAIT, STALL), either("GbBug", "GbEnable"))
     # LDH A,(high RAM) / AND A / JR Z back to the load. Require the
@@ -918,7 +927,12 @@ def idle_stride(banked=False):
     flags = both(eq(either(A, either(NZ, CY)), 0), eq(NH, 32))
     # Studio 20 cannot compile GbMem[... + GbMem[...]]. Keep the index
     # separate and guard PC before evaluating any lookahead operand.
-    duration = Branch(E("<", DOT, 388), [S("GbStride", 476)], [S("GbStride", 448)])
+    short = 456 // POLL_DOTS * POLL_DOTS
+    duration = Branch(
+        E("<", DOT, IDLE_DOT + 456 - short),
+        [S("GbStride", short + POLL_DOTS)],
+        [S("GbStride", short)],
+    )
     check_byte = [
         S("GbIdleAddr", E("+", 0xFF00, offset)),
         Branch(eq(mem("GbIdleAddr"), 0), [duration], []),
@@ -932,7 +946,7 @@ def idle_stride(banked=False):
     safe = Branch(both(eq(either(ready, devices), 0), eq(PENDING, 0)), [choose], [])
     return [
         S("GbStride", 4),
-        Branch(both(E(">", DOT, 379), E("<", LINE, 143)), [safe], []),
+        Branch(both(E(">", DOT, IDLE_DOT - 1), E("<", LINE, 143)), [safe], []),
     ]
 
 
@@ -1006,7 +1020,7 @@ def halt_stride():
         S(stride, E("-", 456, DOT)),
         Branch(both(eq(LINE, 153), eq(DOT, 0)), [S(stride, 4)], []),
         # Land in late HBlank so a quiet HALT can still skip whole rows.
-        Branch(both(eq(MODE, 0), E("<", DOT, 380)), [S(stride, E("-", 380, DOT))], []),
+        Branch(both(eq(MODE, 0), E("<", DOT, IDLE_DOT)), [S(stride, E("-", IDLE_DOT, DOT))], []),
     ]
     lcd = Branch(
         both(E("<", LINE, 144), E("<", DOT, 84)),

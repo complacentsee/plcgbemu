@@ -20,9 +20,10 @@ from .optimize import prune, simplify
 
 MAX_BLOCKS = 256
 CONDITIONAL = (d.JP | d.JR) - {0xC3, 0x18}
-# Even with the LCD and timer disabled, bound each dispatch to at most
-# 32 instructions. A fast window crosses at most one timer transition.
-WINDOW = 128
+# Bound an LCD-on dispatch to 64 instructions. Startup and bulk memory
+# loops with the LCD off can otherwise dominate a controller scan.
+WINDOW = 256
+LCD_OFF_WINDOW = 128
 # Only a trained entry with a known register can lower a CB prefix.
 BARRIER = {0xFB, 0xF3, 0x76, 0xCB, 8, d.RETI}
 PAIR = (d.POP | d.PUSH | d.CALLS | d.RST | d.RET | {0xF1, 0xF5}) - BARRIER
@@ -35,7 +36,7 @@ STACK = 1 << 30
 SPAN_MASK = 0x3F0000
 # Compare and accumulate in the fields' original units. Only convert
 # elapsed dots at a bus read or when leaving the window. The longest
-# interval is 129 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
+# deadline is 257 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
 ID_UNIT = 1 << 22
 DOT_UNIT = 1 << 16
 
@@ -77,8 +78,15 @@ def decode(rom, start):
         pos = end
 
 
-def falling_edge(phase):
-    return c.both(c.ne("GbClockHigh", 0), c.eq(mask(phase, "GbTimerBit"), 0))
+def timer_period():
+    # The TAC-selected divider bit falls once every two half-periods.
+    return E("*", "GbTimerBit", 2)
+
+
+def falling_edge(phase, elapsed):
+    # At most one wrap of the selected divider period. The final
+    # phase is below elapsed iff this interval included the wrap.
+    return E("<", mask(phase, E("-", timer_period(), 1)), elapsed)
 
 
 def read(offset, *, banked, when):
@@ -118,7 +126,15 @@ def read(offset, *, banked, when):
         ),
         Branch(c.eq(rt.ADDR, 0xFF00), c.bus(0xFF00, dest=c.DATA), []),
         Branch(
-            c.eq(rt.ADDR, 0xFF05), [Branch(falling_edge(tick), [c.inc(c.DATA)], [])], []
+            c.eq(rt.ADDR, 0xFF05),
+            [
+                Branch(
+                    c.both(c.ne("GbTimerBit", 0), falling_edge(tick, elapsed)),
+                    [c.inc(c.DATA)],
+                    [],
+                )
+            ],
+            [],
         ),
         Branch(c.eq(rt.ADDR, 0xFF04), [S(c.DATA, high(tick))], []),
     ]
@@ -422,22 +438,46 @@ def latches():
 
 
 def time_limit(room):
-    timer = c.timer_limit()
-    # Stop before a possible interrupt, an LCD-off yield or the first
-    # line after LCD enable (mode 0 with dot < 84). A quiet visible
-    # rollover can continue up to, but not including, the next dot 80.
-    # Fast timers and possible overflows also stop at the next tap.
-    short_timer = c.either(E("<", "GbTimerBit", WINDOW), c.eq(c.TIMA, 255))
-    stop_at_tap = c.both(c.ne("GbTimerBit", 0), short_timer)
+    # Admit at most one falling edge. With TIMA at 255, stop strictly
+    # before overflow so the four-dot path handles reload and interrupt
+    # timing. Otherwise a full period, including its last dot, is safe.
+    period = timer_period()
+    until_fall = E("-", period, mask(c.DIV, E("-", period, 1)))
+
+    def cap(limit):
+        return Branch(E("<", limit, room), [S(room, limit)], [])
+
+    timer_limit = Branch(
+        c.eq(c.TIMA, 255),
+        [cap(until_fall)],
+        [cap(E("+", period, 1))],
+    )
+    # A quiet visible rollover can continue up to but not including
+    # the next dot 80. Keep the first line after LCD enable conservative.
     quiet_line = c.both(
         c.both(E("<", c.LINE, 143), c.eq(mask(c.STAT, 32), 0)),
         c.ne(E("+", c.LINE, 1), c.LYC),
     )
+    # The whole-row path checks for a stable high-RAM poll at dispatch
+    # boundaries in late HBlank. A wider window can repeatedly miss
+    # that interval. On quiet lines, give a 28-dot trip starting before
+    # IDLE_DOT one opportunity to land there before crossing the line.
+    check_poll = c.both(c.poll_clock_idle(), E("<", c.DOT, c.IDLE_DOT))
+    poll_limit = E("-", c.IDLE_DOT + c.POLL_DOTS, c.DOT)
     return [
         S(room, E("-", 456, c.DOT)),
+        # During search the sprite penalty is still unknown. Stop
+        # before the earliest HBlank, even when the window has room.
+        Branch(c.eq(c.MODE, 2), [S(room, E("-", 252, c.DOT))], []),
         Branch(
             E(">", c.DOT, 456 - WINDOW - 1),
-            [Branch(quiet_line, [c.inc(room, 80)], [])],
+            [
+                Branch(
+                    quiet_line,
+                    [Branch(check_poll, [S(room, poll_limit)], [c.inc(room, 80)])],
+                    [],
+                )
+            ],
             [],
         ),
         Branch(
@@ -450,14 +490,21 @@ def time_limit(room):
             [S(room, E("-", "GbBlank", c.DOT))],
             [],
         ),
-        Branch(c.eq(mask(c.LCD, 128), 0), [S(room, E("-", 70224, "GbFrameDots"))], []),
-        Branch(stop_at_tap, [Branch(E("<", timer, room), [S(room, timer)], [])], []),
-        Branch(E(">", room, WINDOW + 1), [S(room, WINDOW + 1)], []),
+        Branch(
+            c.eq(mask(c.LCD, 128), 0),
+            [
+                S(room, E("-", 70224, "GbFrameDots")),
+                cap(LCD_OFF_WINDOW + 1),
+            ],
+            [],
+        ),
+        Branch(c.ne("GbTimerBit", 0), [timer_limit], []),
+        cap(WINDOW + 1),
     ]
 
 
 def panel(stride):
-    # A search cannot reach HBlank in WINDOW dots. A late drawing
+    # A search stops short of HBlank. A late drawing
     # interval can reach both HBlank and line end, but only when
     # neither can request an interrupt. In that case rollover alone
     # determines the final STAT, and read() handled intervening loads.
@@ -523,14 +570,14 @@ def panel(stride):
 
 
 def advance_clocks(stride, *, dma=False):
-    """Account for the group's timer transition and intervening OAM search."""
+    """Account for the group's timer edges and intervening OAM search."""
     return [
         S(c.DIV, mask(E("+", c.DIV, stride), 65535)),
         S(c.mem(0xFF04), high(c.DIV)),
         Branch(
             c.ne("GbTimerBit", 0),
             [
-                Branch(falling_edge(c.DIV), [c.inc(c.TIMA)], []),
+                Branch(falling_edge(c.DIV, stride), [c.inc(c.TIMA)], []),
                 S("GbClockHigh", mask(c.DIV, "GbTimerBit")),
             ],
             [],

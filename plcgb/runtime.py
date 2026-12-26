@@ -436,7 +436,7 @@ def prefix(*, port=read_port, charge=True):
     ]
 
 
-def opcode(op, size, prior=0, *, port=read_port):
+def opcode(op, size, prior=0, *, port=read_port, memory=access):
     offset = prior + (8 if op in (0x34, 0x35) else clocks(op))
     if op in d.ENDS or op == 0xE9:
         return control(op)
@@ -493,7 +493,7 @@ def opcode(op, size, prior=0, *, port=read_port):
     arg = WORD if size == 3 else LO
     return lower(
         d.Instruction(0, op, arg, size),
-        partial(access, offset=offset, port=port),
+        partial(memory, offset=offset, port=port),
         push_pair=push,
         pop_pair=pop,
     )

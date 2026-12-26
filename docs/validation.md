@@ -970,6 +970,66 @@ An offline sweep changed `--hot-blocks` in the same 320-update replay. Every bud
 
 The 192-block build added 1,900 ST instructions for three fewer scans. With 256 blocks the model reached the dispatcher less often, but searched more labels overall. The hardware tests kept the 128-block budget. Larger builds still need a controller memory check and a timing measurement.
 
+## Checking the address once per timed load
+
+Most indexed reads in the [movement replay](#reproducing-the-comparison) were from ordinary work RAM. The byte at the requested address was already correct, but the PLC checked which region it came from twice. The [clocked runtime](design.md#clocked-rom-blocks) now makes that decision in one place. The four-dot reference, writes, training inputs and the 128 selected blocks stayed the same.
+
+Compared with `5012c43`, only the Structured Text in `ExecuteBlock` changed. The cartridge, entry table, plans and remaining routines matched. acd_go compiled 12,387 ST instructions and translated 15,181 operands, down by 208 and 260 respectively. It reported no warnings or dangling references. Studio opened and exported the project.
+
+A test compared the result of a timed load with the ordinary bus at every address in two configurations. A separate comparison with the previous implementation exercised all 65,536 addresses in 14 combinations of cartridge mapping, RAM availability, timer wrap and display timing. All 917,504 loads agreed.
+
+| Replay | Statements before | Statements after | Reduction |
+|---|---:|---:|---:|
+| 64 KiB movement, 84–159 | 3,459,732 | 3,413,828 | 1.33% |
+| 64 KiB beyond training, 160–319 | 4,495,838 | 4,445,668 | 1.12% |
+| 32 KiB gameplay, 560–719 | 4,568,067 | 4,539,567 | 0.62% |
+
+These counts measure work in the generated model. The emulator and hardware tables use [elapsed time over CIP](#validation-and-timing-method). Movement had 72 picture changes in 76 commands. The long interval includes the repeat and had 172 changes in 236 commands. Each movement interval took 206 scans and 5,337,024 guest dots. The long interval took 581 scans and 16,572,864 dots.
+
+### Paced L61 with a single address decoder
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 21.38 | 31.77 | 24.48 | 3 | 38.653 | 36.618 |
+| Movement repeat | 76 | 3 | 21.95 | 31.57 | 24.36 | 3 | 38.519 | 36.492 |
+| Long run | 236 | 2 | 17.91 | 30.81 | 21.43 | 3 | 48.639 | 35.449 |
+
+The three intervals took 1.966, 1.973 and 4.852 seconds including 291, 283 and 857 CIP requests. Emulated PLC time totaled 1.716, 1.717 and 4.046 seconds. One-minute host load moved from 4.18 to 5.11 and then 5.09. User memory fell by 2,575 DINTs to 480,173 of 524,288.
+
+In four more movement runs, the previous project went first and last at 38.99 and 38.26 updates/s. The new project ran in the middle at 38.20 and 37.78. Its combined throughput was 1.65% lower, and its combined PLC time was 0.37% higher. Host load ranged from 4.38 to 5.34. All six replays matched the model and had zero major and minor faults. These runs show a memory saving and no measured emulator speedup.
+
+### Physical L61 with a single address decoder
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 158.72 | 223.89 | 178.55 | 8 | 5.429 | 5.143 |
+| Movement repeat | 76 | 3 | 159.15 | 225.68 | 180.75 | 8 | 5.238 | 4.963 |
+| Long run | 236 | 2 | 133.03 | 220.28 | 158.44 | 7 | 6.778 | 4.940 |
+
+The 1756-L61/B running 20.12.79 used 479,011 of 524,288 DINTs. The smaller routine freed 2,575 DINTs (about 10 KiB). Both runs matched all 480 commands on program counter, blocks, scans, display bytes and raster. Major and minor fault counts stayed at zero. One-minute host load moved from 5.00 to 4.70 to 4.33. Startup took 32.685 seconds including attachment and 30.971 seconds after reset.
+
+Compared with the [previous build](#physical-l61-with-reordered-handlers), the PLC finished 108 of 152 movement commands faster. It took 12.504 seconds on each pass, saving about 0.64 ms per command. The bridge took 13.999 and 14.508 seconds including 660 and 706 CIP requests. Across both runs, throughput was essentially flat at **5.33 updates/s and 5.05 picture changes/s**, previously 5.34 and 5.06.
+
+The long interval took 34.817 seconds with 28.533 seconds on the controller and 1,831 requests. Controller time fell 0.39% while end-to-end throughput fell 2.83%. Excluding the final 51 static pictures gives 6.00 updates/s and 5.58 changes/s through update 268. The 109 inputs beyond training through that last change averaged 6.67 updates/s and 6.12 changes/s.
+
+We kept this change for the memory savings and the repeatable reduction in controller time. Transport varied enough to outweigh that gain. Movement averaged 164.5 ms on the PLC and 23.0 ms elsewhere. At that overhead, 10 updates/s leaves 77 ms on the PLC and 20 leaves 27 ms.
+
+The four-dot comparison passed all 320 banked and 733 flat cartridge updates, including elapsed guest time, CPU and device state, memory and raster. All 66 selected Mooneye tests, DMG Acid2 and seven 600-update homebrew replays passed.
+
+### Other block sizes and stores
+
+An offline experiment allowed a block to keep going after a store whose literal address proved it was writing ordinary work RAM or high RAM. That reduced model statements by 0.61% on the 32 KiB gameplay sample, but the larger blocks were harder to fit between device events. The 64 KiB movement sample grew from 206 to 210 scans and executed 0.28% more statements. The compiler still ends a block at a store.
+
+A second experiment varied the block limit from 20 to 56 dots in steps of four, with the same seven-instruction limit and 128 blocks. Each version matched the CPU and device checks and guest time across 320 updates. Shorter blocks can fit more often but need more trips through the dispatcher. Here are three examples from the 76 movement inputs.
+
+| Limit in dots | Dispatches | Model statements | Scans |
+|---:|---:|---:|---:|
+| 24 | 126,818 | 3,559,851 | 200 |
+| 48 | 112,561 | 3,413,828 | 206 |
+| 56 | 111,129 | 3,398,085 | 206 |
+
+Raising the limit to 56 reduced model work by 0.46% during 64 KiB movement and 0.30% beyond training. In the 32 KiB gameplay replay it added 0.64% and one scan. Both experiments stayed offline. The default remains 48 dots.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

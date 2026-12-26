@@ -146,40 +146,52 @@ def read(offset, *, banked, when, io_only=False):
     # enter this callback. Other loads can reach the entire address space.
     if io_only:
         return io
-    high_page = [
-        Branch(
-            E(">", rt.ADDR, 0xFEFF),
-            [Branch(E("<", rt.ADDR, 0xFF80), io, [])],
-            [
-                Branch(
-                    E("<", rt.ADDR, 0xFEA0), [Branch(oam, [S(c.DATA, 255)], [])], []
-                ),
-            ],
-        ),
-    ]
-    locked = [Branch(vram, [S(c.DATA, 255)], [])]
-    upper = [Branch(E(">", rt.ADDR, 0xFDFF), high_page, [])]
-    if not banked:
-        return [Branch(rt.within(rt.ADDR, 0x8000, 0xA000), locked, upper)]
+
+    # GbData already holds the byte at the logical address. WRAM,
+    # HRAM and IE need no correction. Dispatch other ranges once.
+    addr = rt.ADDR
+    denied = [S(c.DATA, 255)]
+    echo_or_io = Branch(
+        E("<", addr, 0xFE00),
+        [S(c.DATA, c.mem(E("-", addr, 0x2000)))],
+        [
+            Branch(
+                E("<", addr, 0xFF00),
+                [Branch(c.either(E(">", addr, 0xFE9F), oam), denied, [])],
+                [Branch(E("<", addr, 0xFF80), io, [])],
+            )
+        ],
+    )
+    upper = [Branch(E(">", addr, 0xDFFF), [echo_or_io], [])]
+    locked = [Branch(vram, denied, [])]
+    cart = [Branch(c.eq("GbRam", 0), denied, [])]
     bank = [
         Branch(
-            E(">", rt.ADDR, 0x3FFF),
-            [S(c.DATA, E("table", E("+", rt.ADDR, "GbOffset"), "GbRom"))],
+            E(">", addr, 0x3FFF),
+            [S(c.DATA, E("table", E("+", addr, "GbOffset"), "GbRom"))],
             [],
         )
     ]
-    return [
+    lower = [
         Branch(
-            E("<", rt.ADDR, 0x8000),
-            bank,
-            [Branch(E("<", rt.ADDR, 0xA000), locked, upper)],
+            E("<", addr, 0x8000),
+            bank if banked else [],
+            [Branch(E("<", addr, 0xA000), locked, cart)],
         )
     ]
+    return [Branch(E("<", addr, 0xC000), lower, upper)]
+
+
+def access(address, source=None, dest=c.A, *, offset, port):
+    """Let the timed port apply all read corrections in one address lookup."""
+    if source is not None:
+        return rt.access(address, source)
+    return [S(rt.ADDR, address), S(c.DATA, c.mem(rt.ADDR)), *port(offset), S(dest, c.DATA)]
 
 
 def actions(op, banked, dots):
     port = partial(read, banked=banked, when=dots, io_only=op in (0xF0, 0xF2))
-    ops = c.operation(op, port)
+    ops = c.operation(op, port, memory=access)
     if op not in CONDITIONAL:
         return ops
     # The dispatcher adds the full reserved cost after this arm. Deduct

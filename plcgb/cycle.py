@@ -590,7 +590,7 @@ def dma_clock(banked=False, *, coverage=False):
     ]
 
 
-def operation(op, port):
+def operation(op, port, *, memory=rt.access):
     if op == 0xFB:
         return [S("GbEnable", 1)]
     if op == 0xF3:
@@ -622,7 +622,7 @@ def operation(op, port):
         ]
     if op in d.JR:
         return rt.control(op, polling=False)
-    return rt.opcode(op, rt.SIZES[op], port=port)
+    return rt.opcode(op, rt.SIZES[op], port=port, memory=memory)
 
 
 def dispatch(port):

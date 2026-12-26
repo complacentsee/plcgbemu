@@ -168,6 +168,8 @@ A trained block can end in an 8-bit register increment or decrement followed by 
 
 Consecutive identical increments or decrements of BC, DE or HL can share one calculation. The PLC wraps the value before the last step so both the 16-bit result and the final unmasked sum agree with individual execution. The original duration still applies.
 
+For example, suppose a game uses an address in HL to load a byte. If HL points to work RAM, the first byte the PLC reads is already the answer. If it points to video RAM, the answer depends on whether the display has locked that region by the time the load takes place. `ExecuteBlock` now checks the address range once, then applies only the rule for that range. This also handles the selected cartridge bank, disabled cartridge RAM, the work RAM mirror, sprite memory and I/O registers. High-page loads keep their shorter path. Stores and the four-dot reference still use the ordinary bus implementation.
+
 A window can span a display transition when the controller can predict its effect on each load and no new interrupt can occur. The PLC computes the dot of each data read from the elapsed instructions and the load’s position inside its block. It applies the same rules to trained and ordinary instructions.
 
 * VRAM locks at dot 80. At dot 84 the PLC finishes the sprite search, enters drawing mode, captures the row and computes the HBlank dot from the sprite penalty. Until the penalty is known, a window starting in sprite search ends strictly before dot 252, the earliest possible HBlank.

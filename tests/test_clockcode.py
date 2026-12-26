@@ -85,6 +85,29 @@ class ClockCodeTests(unittest.TestCase):
         # Reading through a dynamic address must see the same divider.
         self.compare(cartridge("7e 47 7e 76"), GbPhase=65524, GbH=255, GbL=4)
 
+    def test_timed_load_matches_bus_at_every_address(self):
+        from plcgb import cycle
+
+        # Keep the entire load in a stable mode. DIV is the only clock
+        # register that ticks here and its high byte stays unchanged.
+        base = model(cartridge()).state
+        base.update(GbPhase=0, GbStride=0, GbBlank=252, GbTimerBit=0, GbOffset=16384)
+        base["GbMem"][:] = bytes((i // 8192 + 3 * i) & 255 for i in range(65536))
+        base["GbMem"][0xFF04] = 0
+        base["GbRom"] = bytes((i // 16384 + 5 * i) & 255 for i in range(65536))
+        for banked, ram, mode, dot in ((False, 1, 0, 300), (True, 0, 3, 104)):
+            port = cycle.bank_port if banked else cycle.read_port
+            reference = compile_actions(runtime.access("GbWord", port=port))
+            load = compile_actions(clockcode.actions(0xFA, banked, runtime.clocks(0xFA)))
+            actual = dict(base, GbMode=mode, GbDot=dot, GbRam=ram)
+            expected = actual.copy()
+            for addr in range(65536):
+                actual["GbWord"] = expected["GbWord"] = addr
+                reference(expected)
+                load(actual)
+                for tag in ("GbAddr", "GbData", "GbA"):
+                    self.assertEqual(actual[tag], expected[tag], (banked, addr, tag))
+
     def test_high_page_matches_general_bus_at_every_address(self):
         from functools import partial
 

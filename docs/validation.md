@@ -4,7 +4,7 @@ Run from the repository root. The default workflow tests the original Pulse diag
 
 ## Clocked idle performance
 
-A dedicated 1756-L61/B running 20.12.79 executed three buffered projects using the same private 32 KiB cartridge and a 50% time slice. The two clocked builds used ROM-AOT without hot blocks. The existing fast build used 576 specialized sections. All used 16 blocks per scan. The clocked projects also sent the 432 scanline words to the Go client over CIP.
+These physical results use the scanline scheduler at `8157028`, before instruction batching and shorter HALT skips. A dedicated 1756-L61/B running 20.12.79 executed three buffered projects using the same private 32 KiB cartridge and a 50% time slice. The two clocked builds used ROM-AOT without hot blocks. The existing fast build used 576 specialized sections. All used 16 blocks per scan. The clocked projects also sent the 432 scanline words to the Go client over CIP.
 
 The sample covers 40 consecutive no-input updates, indices 12 through 51 after reset. All three builds displayed the same static image throughout this interval. Each clocked update advanced 70,224 guest dots. PLC duration comes from the wall clock on the controller. Link throughput includes the PLC, transport and local bridge through receipt of the display packet. It excludes model comparison and browser rendering.
 
@@ -18,7 +18,16 @@ The idle shortcut reduced median PLC time by 92.2% (12.9×). It reduced total PL
 
 All 52 physical updates on each clocked build matched the corresponding model on command, PC, blocks, scans, display bytes and raster. Both ran with zero controller faults. Two Studio 20.01 download errors surfaced on the emulator before physical testing. Raster initialization now copies from a sufficiently large zero-filled array, and the high RAM lookup uses an intermediate address instead of a nested subscript. Both corrected projects passed Studio export, emulator download and online comparison of all four routines.
 
-For the longer **offline** check, the two clocked schedulers agreed at all 733 boundaries on elapsed guest dots, CPU state, device state, memory and raster. The input sequence reached the reference title on update 516, then applied Start at offsets 2, 12 and 22, Up at 43, A at 48 and Down from 52 through 216. During 160 gameplay updates (568–727), median scans fell from 138 to 26. A scan count alone cannot predict hardware FPS.
+### Offline scheduler comparison
+
+The current scheduler matched the four-dot reference at all 733 boundaries on elapsed guest dots, CPU state, device state, memory and raster. The input sequence reached the reference title on update 516, then applied Start at offsets 2, 12 and 22, Up at 43, A at 48 and Down from 52 through 216.
+
+| Updates | Reference median scans | Row skipping only | Current median scans | Previous slots | Current slots |
+|---|---:|---:|---:|---:|---:|
+| Static screen, 12–51 | 138 | 11 | 6 | 55,875 | 29,893 |
+| Gameplay, 568–727 | 138 | 26 | 15 | 560,890 | 312,874 |
+
+Combining instruction cycles and shorter HALT waits reduced total dispatch slots from 1,868,729 to 1,055,110 over the full replay. The current build still needs physical timing measurements. A scan count alone cannot predict hardware FPS. See also the [seven homebrew replays](homebrew.md#idle-skipping).
 
 Run the paired offline measurement with a local cartridge. It includes startup as update zero and defaults to 51 additional released inputs. Pass `--keys` or `--buttons` for a longer replay.
 

@@ -177,8 +177,66 @@ class ClockTests(unittest.TestCase):
                         self.assertEqual(full.state[tag], quick.state[tag], (code, i, tag))
                     if not i:
                         self.assertLess(quick.scans, full.scans // 4)
-                    else:
+                    elif code.startswith("76"):
+                        # The HALT bug here leads into single-cycle NOPs.
                         self.assertEqual(quick.scans, full.scans)
+                    else:
+                        # Pending VBlank prevents whole rows, but the
+                        # multi-cycle LDH can still retire in one slot.
+                        self.assertLess(quick.scans, full.scans)
+
+    def check_stride(self, code, expected, *, steps=1, **changes):
+        quick = machine(code, skip_idle=True)
+        full = machine(code)
+        for m in (quick, full):
+            m.state.update(changes)
+            m.mem[0xC000:0xC002] = m.mem[0xFF80:0xFF82] = b"\x34\x12"
+        for i in range(steps):
+            advance(quick, 1)
+            stride = quick.state["GbStride"]
+            if not i:
+                self.assertEqual(stride, expected)
+            self.assertGreaterEqual(stride, 4)
+            self.assertEqual(stride % 4, 0)
+            advance(full, stride // 4)
+            idle_cost.check_boundary(full, quick, i)
+
+    def test_instruction_stride_and_stack_bus(self):
+        for base in (0xC000, 0xFF80):
+            for code, dots in (("cd 34 12", 24), ("f5", 16), ("c7", 16)):
+                self.check_stride(code, dots, GbSP=base + 2)
+            for code, dots in (("c1", 12), ("c9", 16), ("d9", 16)):
+                self.check_stride(code, dots, GbSP=base)
+        # Cross an I/O, echo or IE boundary. Re-evaluate eligibility on
+        # every tick, even after the first byte has changed SP.
+        for sp in (0xFF7F, 0xDFFF, 0xFFFE, 0xFFFF):
+            self.check_stride("c9", 4, steps=4, GbSP=sp)
+        self.check_stride("c5", 4, steps=4, GbSP=0xFF81)
+        self.check_stride("08 04 ff", 16, steps=2)
+        self.check_stride("fa 04 ff", 16, GbPhase=65532)
+
+    def test_instruction_stride_stops_at_device_events(self):
+        for changes in (
+            {"GbTimerBit": 8},
+            {"GbSerial": 1},
+            {"GbReload": 1},
+            {"GbDma": 2},
+            {"GbLine": 32, "GbDot": 64, "GbMode": 2},
+            {"GbLine": 32, "GbDot": 244, "GbMode": 3, "GbBlank": 252},
+            {"GbDot": 0},
+            {"GbDot": 452, "GbLine": 143, "GbMode": 0},
+        ):
+            with self.subTest(changes=changes):
+                self.check_stride("fa 04 ff", 4, **changes)
+
+    def test_halt_stops_before_timer_edges_and_at_display_events(self):
+        self.check_stride("76", 56, GbHalted=1)
+        self.check_stride("76", 4, GbHalted=1, GbDot=0)
+        self.check_stride("76", 152, GbHalted=1, GbMode=3, GbLine=3, GbDot=100, GbBlank=252)
+        for bit in (8, 32, 128, 512):
+            self.check_stride(
+                "76", min(bit - 4, 56), steps=50, GbHalted=1, GbPhase=0, GbTimerBit=bit
+            )
 
     def test_idle_skip_guards_and_last_row(self):
         m = machine("f0 80 a7 28 fb", skip_idle=True)

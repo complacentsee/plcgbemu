@@ -31,7 +31,7 @@ Open [Frost Relay](http://127.0.0.1:8866/). The [cartridge source](examples/fros
 python3 -m tools.homebrew /path/to/cartridges --play
 ```
 
-For games that depend on LCD interrupts or timer edges, try the opt-in [clocked runtime](docs/support.md#clocked-execution). It passes the 66 selected DMG Mooneye acceptance tests and DMG Acid2 offline. Use `--skip-idle` to coalesce safe waits. On a [physical L61/B](docs/validation.md#clocked-idle-performance), this cut median time on a static screen from 2,278 ms to 177 ms. Keep the default runtime for throughput. Clocked execution cannot use hot blocks.
+For games that depend on LCD interrupts or timer edges, try the opt-in [clocked runtime](docs/support.md#clocked-execution). It passes the 66 selected DMG Mooneye acceptance tests and DMG Acid2 offline. Use `--skip-idle` to combine safe instruction cycles and idle waits. The earlier scanline shortcut cut median time on a static screen from 2,278 ms to 177 ms on a [physical L61/B](docs/validation.md#clocked-idle-performance). The updated scheduler reduced gameplay scans from 26 to 15 in an offline replay. Keep the default runtime for throughput. Clocked execution cannot use hot blocks.
 
 ```sh
 python3 -m tools.homebrew /path/to/cartridges --play --clocked --skip-idle

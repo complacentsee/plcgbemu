@@ -1,4 +1,4 @@
-"""Optional DMG timing path. One bounded dispatch slot is one four-dot M-cycle.
+"""Optional DMG timing path. Each slot normally advances one four-dot M-cycle.
 
 The same IR drives the offline model and generated Structured Text. Instructions
 retire on the last machine cycle, with additional taken-branch time charged
@@ -271,7 +271,7 @@ def scan_objects():
     return actions
 
 
-def lcd_clock():
+def lcd_clock(stride=4):
     next_line = [
         S(DOT, 0),
         inc(LINE),
@@ -285,12 +285,12 @@ def lcd_clock():
         Branch(E("<", LINE, 144), [S(STAT, mask(STAT, 248))], []),
     ]
     return [
-        inc("GbFrameDots", 4),
+        inc("GbFrameDots", stride),
         Branch(
             ne(mask(LCD, 128), 0),
             [
                 Branch(ne("GbLate", 0), [S("GbLate", 0), S(STAT, mask(STAT, 252))], []),
-                inc(DOT, 4),
+                inc(DOT, stride),
                 Branch(eq(DOT, 456), next_line, []),
                 Branch(
                     E("<", LINE, 144),
@@ -747,6 +747,104 @@ def idle_row():
     ]
 
 
+def stack_stride():
+    """Only fold complete pairs in plain RAM. Keep the final stack_bus tick."""
+    # The intervening clock work cannot observe these bytes. PUSH writes
+    # high first. POP reads low first. RET reads both before its final tick.
+    push = either(rt.within(SP, 0xC002, 0xE001), rt.within(SP, 0xFF82, 0x10000))
+    pop = either(rt.within(SP, 0xC000, 0xDFFF), rt.within(SP, 0xFF80, 0xFFFE))
+    returning = eq("GbStack", 3)
+    complete = either(ne("GbStack", 3), E(">", WAIT, 8))
+    high_byte = [
+        S(rt.ADDR, SP),
+        S(DATA, mem(SP)),
+        inc("GbStackWord", E("*", DATA, 256)),
+        inc(SP),
+    ]
+    slow = [S("GbStride", 4)]
+    return Branch(
+        eq("GbStack", 1),
+        [Branch(push, [inc(SP, -1), S(mem(SP), high("GbStackWord"))], slow)],
+        [
+            Branch(
+                both(pop, complete),
+                [S("GbStackWord", mem(SP)), inc(SP), Branch(returning, high_byte, [])],
+                slow,
+            )
+        ],
+    )
+
+
+def advance_divider():
+    # The first four dots were already charged before interrupt sampling.
+    return [
+        S(DIV, mask(E("+", DIV, E("-", "GbStride", 4)), 65535)),
+        S(mem(0xFF04), high(DIV)),
+    ]
+
+
+def halt_stride():
+    """Stop at the next display event or just before a timer transition."""
+    stride = "GbStride"
+    # Keep the first mode-2 tick, every active sprite search, and LY's
+    # early reset on line 153. The last tick still runs normal LCD logic.
+    done = either(eq(mask(LCD, 2), 0), E(">", "GbSprites", 9))
+    oam = [Branch(both(ne(DOT, 0), done), [S(stride, E("-", 84, DOT))], [])]
+    line_end = [
+        S(stride, E("-", 456, DOT)),
+        Branch(both(eq(LINE, 153), eq(DOT, 0)), [S(stride, 4)], []),
+        # Land in late HBlank so a quiet HALT can still skip whole rows.
+        Branch(both(eq(MODE, 0), E("<", DOT, 380)), [S(stride, E("-", 380, DOT))], []),
+    ]
+    lcd = Branch(
+        both(E("<", LINE, 144), E("<", DOT, 84)),
+        oam,
+        [Branch(eq(MODE, 3), [S(stride, E("-", "GbBlank", DOT))], line_end)],
+    )
+    off = [Branch(E("<", "GbFrameDots", 70224), [S(stride, E("-", 70224, "GbFrameDots"))], [])]
+    # DIV already includes the first tick. A power-of-two timer tap
+    # changes at the next multiple. Sample that edge on the next dispatch.
+    bit = "GbTimerBit"
+    limit = E("-", bit, mask(DIV, E("-", bit, 1)))
+    return [
+        Branch(ne(mask(LCD, 128), 0), [lcd], off),
+        Branch(ne(bit, 0), [Branch(E(">", stride, limit), [S(stride, limit)], [])], []),
+        *advance_divider(),
+    ]
+
+
+def instruction_stride():
+    """Advance to the first bus operation or retirement of this instruction.
+
+    The first timer tick and fetch have already happened. No other interrupt
+    can enter until retirement. Keep the four-dot path when an intervening
+    device event or a request boundary could expose intermediate state.
+    """
+    stride = "GbStride"
+    end = E("+", DOT, WAIT)
+    busy = either("GbReload", either("GbDma", "GbSerial"))
+    # During mode 2 OAM search observes every cycle. During drawing stop
+    # at HBlank. On the last VBlank line LY changes at dot four.
+    visible = both(E(">", DOT, 83), either(ne(MODE, 3), E("<", end, "GbBlank")))
+    blank = both(E(">", LINE, 143), either(ne(LINE, 153), ne(DOT, 0)))
+    display_on = both(E("<", end, 457), either(visible, blank))
+    display_off = both(eq(mask(LCD, 128), 0), E("<", E("+", "GbFrameDots", WAIT), 70225))
+    # LD (a16),SP has two independently mapped writes. Stop at the first.
+    width = [
+        S(stride, WAIT),
+        Branch(ne("GbStack", 0), [stack_stride()], [Branch(eq(OP, 8), [inc(stride, -4)], [])]),
+        *advance_divider(),
+        S(WAIT, E("-", WAIT, E("-", stride, 4))),
+    ]
+    instruction = Branch(
+        both(E(">", WAIT, 4), eq("GbTimerBit", 0)),
+        [Branch(either(display_off, display_on), width, [])],
+        [],
+    )
+    choose = Branch(ne("GbHalted", 0), halt_stride(), [instruction])
+    return [Branch(eq(busy, 0), [choose], [])]
+
+
 @lru_cache(maxsize=4)
 def step(rom_aot=False, skip_idle=False):
     # Sample the divider before checking IF. DMA and LCD changes then
@@ -760,7 +858,8 @@ def step(rom_aot=False, skip_idle=False):
     tick = [
         *timer_clock(),
         Branch(both(eq(STALL, 0), eq(WAIT, 0)), boundary(rom_aot), []),
-        *lcd_clock(),
+        *(instruction_stride() if skip_idle else []),
+        *lcd_clock("GbStride" if skip_idle else 4),
         *dma_clock(),
         Branch(
             ne(STALL, 0),

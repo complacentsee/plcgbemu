@@ -19,9 +19,13 @@ Without idle skipping, each dispatch slot advances four dots even in HALT. A req
 
 Use `--clocked --skip-idle` on the build or offline command. On a live connection, specify only `--clocked` for timing. The controller already has the selected scheduler.
 
-The idle path advances one scanline at a time between late HBlank intervals. HALT advances 456 dots. A supported loop reads a zero byte from high RAM with LDH, tests A with AND A, then branches back on zero. Once the registers and flags are stable, the scheduler advances 16 or 17 complete iterations (448 or 476 dots). This preserves the instruction phase relative to the next interrupt. The skipped line still updates DIV, LY, STAT coincidence, the window counter and all three raster words.
+The whole-row shortcut advances one scanline at a time between late HBlank intervals. HALT advances 456 dots. A supported loop reads a zero byte from high RAM with LDH, tests A with AND A, then branches back on zero. Once the registers and flags are stable, the scheduler advances 16 or 17 complete iterations (448 or 476 dots). This preserves the instruction phase relative to the next interrupt. The skipped line still updates DIV, LY, STAT coincidence, the window counter and all three raster words.
 
-The shortcut requires no pending enabled interrupt, outstanding instruction, delayed EI, HALT bug, timer activity, reload, serial transfer, DMA or STAT interrupt source. It stops before VBlank. Other busy waits continue four dots at a time. The shortcut recognizes instructions and state independently of the cartridge name and ROM address.
+The shortcut requires no pending enabled interrupt, outstanding instruction, delayed EI, HALT bug, timer activity, reload, serial transfer, DMA or STAT interrupt source. It stops before VBlank. The shortcut recognizes instructions and state independently of the cartridge name and ROM address.
+
+For shorter waits, a halted CPU advances to the next display event or the tick before a timer transition. Active sprite searches, DMA, serial transfers and timer reloads keep their individual ticks. The normal clock logic handles interrupt arrival and wake-up.
+
+The same option combines instruction cycles when the timer is disabled and the display has no intervening event. The scheduler can combine both bytes of a complete stack operation in work RAM or high RAM. Mapped or partially completed stack transfers keep their individual bus cycles. A two-byte store of SP always stops for the first write. The scheduler never combines consecutive instructions on this path.
 
 The model accelerates the fixed instruction and device logic from the same intermediate representation used for Structured Text. ROM bytes are data. The clocked live viewer reads the read-only `GbRaster` tag in four 108-DINT chunks, then checks that the command is still complete. Use `--clocked` on both the build and live commands. The extra reads and command checks count toward CIP requests. Existing projects and viewers use the original packet layout by default.
 

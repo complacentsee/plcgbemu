@@ -89,13 +89,14 @@ func (s *session) apply(words []int32) error {
 
 func (s *session) poll(cmd int32) (packet, error) {
 	var p packet
-	if s.fast != nil {
+	// Before table registration, take a plain read to verify the layout.
+	if f := s.fast; f != nil && (f.table == nil || f.table.created) {
 		s.requests++
-		m := videoRead{Video: p[:]}
-		if err := s.fast.multi(&m); err != nil {
-			return p, fmt.Errorf("read video and command: %w", err)
+		command, err := f.readVideo(&p)
+		if err != nil {
+			return p, err
 		}
-		if m.Command != cmd {
+		if command != cmd {
 			return p, errors.New("controller command changed during video read")
 		}
 	} else if err := s.Read("GbVideo[0]", p[:]); err != nil {
@@ -176,7 +177,8 @@ func (s *session) attach(rom []byte) (picture, error) {
 	if err := checkIdle(s, prev); err != nil {
 		return picture{}, err
 	}
-	if _, err := s.poll(prev); err != nil {
+	reference, err := s.poll(prev)
+	if err != nil {
 		return picture{}, err
 	}
 	if err := s.compareROM(rom); err != nil {
@@ -184,6 +186,20 @@ func (s *session) attach(rom []byte) (picture, error) {
 	}
 	if err := checkIdle(s, prev); err != nil {
 		return picture{}, err
+	}
+	if s.fast != nil && s.fast.table != nil {
+		// Compare a plain array read with the registered layout on the idle
+		// project. Never issue a command until all 105 DINTs agree.
+		if err := s.fast.table.register(s); err != nil {
+			return picture{}, err
+		}
+		actual, err := s.poll(prev)
+		if err != nil {
+			return picture{}, err
+		}
+		if actual != reference {
+			return picture{}, errors.New("video table differs from idle GbVideo")
+		}
 	}
 	s.last = prev
 	if prev == 0 {
@@ -257,7 +273,10 @@ func (s *session) exclusive() error {
 }
 
 // Read one ROM, then a button mask per line. Never advance while idle.
-func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool, fast *fastCIP) error {
+func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool, fast *fastCIP) (err error) {
+	if fast != nil && fast.table != nil {
+		defer func() { err = errors.Join(err, fast.table.close()) }()
+	}
 	s := &session{c: c, limit: limit, fast: fast}
 	src := bufio.NewReader(in)
 	size := 32768

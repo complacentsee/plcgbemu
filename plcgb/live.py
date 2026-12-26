@@ -31,7 +31,9 @@ def unpack(video):
 
 
 class Bridge:
-    def __init__(self, controller, slot, rom, executable, *, fast_cip=False):
+    def __init__(
+        self, controller, slot, rom, executable, *, fast_cip=False, data_table=False
+    ):
         if len(rom) not in (32768, 65536) or not controller or not 0 <= slot <= 255:
             raise ValueError("live mode needs a controller, a valid slot and a 32 or 64 KiB ROM")
         if not executable.is_file():
@@ -42,7 +44,11 @@ class Bridge:
         self.proc = subprocess.Popen(
             [Path(executable).resolve(), "-controller", controller, "-slot", str(slot), "-stream"]
             + (["-mbc1"] if len(rom) == 65536 else [])
-            + (["-fast-cip"] if fast_cip else []),
+            + (["-fast-cip"] if fast_cip else [])
+            + (["-data-table"] if data_table else []),
+            # Let the parent turn Ctrl+C into EOF so the Go client can
+            # release its registered table before disconnecting.
+            start_new_session=data_table,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -57,12 +63,13 @@ class Bridge:
             self.proc.stdin.close()
         except BrokenPipeError:
             pass
-        self.proc.stdout.close()
         try:
             self.proc.wait(timeout=4)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+        finally:
+            self.proc.stdout.close()
 
     def exchange(self, request):
         start = monotonic()

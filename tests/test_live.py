@@ -14,11 +14,15 @@ class PacketTests(unittest.TestCase):
     @patch("plcgb.live.Bridge.exchange")
     @patch("plcgb.live.subprocess.Popen")
     def test_fast_cip_is_opt_in(self, popen, exchange):
-        for fast in (False, True):
+        for fast, table in ((False, False), (True, False), (False, True), (True, True)):
             rom = bytes(65536)
-            bridge = live.Bridge("lab", 0, rom, Path(__file__), fast_cip=fast)
+            bridge = live.Bridge(
+                "lab", 0, rom, Path(__file__), fast_cip=fast, data_table=table
+            )
             argv = popen.call_args.args[0]
             self.assertEqual("-fast-cip" in argv, fast)
+            self.assertEqual("-data-table" in argv, table)
+            self.assertEqual(popen.call_args.kwargs["start_new_session"], table)
             self.assertIn("-stream", argv)
             self.assertIn("-mbc1", argv)
             exchange.assert_called_with(rom)

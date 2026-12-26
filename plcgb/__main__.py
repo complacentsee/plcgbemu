@@ -53,12 +53,19 @@ def main():
         help="exclusive live session with combined video polls and up to four connections",
     )
     parser.add_argument(
+        "--data-table",
+        action="store_true",
+        help="exclusive live session using a registered CIP data table and fast polling",
+    )
+    parser.add_argument(
         "--rom-aot", action="store_true",
         help="compile every ROM entry to shared ST bodies, including computed jump targets",
     )
     args = parser.parse_args()
     if args.rom_aot and (not args.runtime or args.command == "live"):
         parser.error("--rom-aot requires --runtime and an offline command")
+    if args.data_table and args.command != "live":
+        parser.error("--data-table requires live")
     if args.fast_cip and args.command != "live":
         parser.error("--fast-cip requires live")
     if args.hot_blocks and (not args.runtime or args.command != "build"):
@@ -80,7 +87,10 @@ def main():
             if not 0 <= args.port <= 65535:
                 parser.error("port must be between 0 and 65535")
             with closing(
-                Bridge(args.controller, args.slot, rom, args.bridge, fast_cip=args.fast_cip)
+                Bridge(
+                    args.controller, args.slot, rom, args.bridge,
+                    fast_cip=args.fast_cip, data_table=args.data_table,
+                )
             ) as bridge:
                 return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)

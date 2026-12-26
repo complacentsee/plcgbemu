@@ -232,10 +232,14 @@ func run() error {
 	slot := flag.Int("slot", 0, "controller slot")
 	banked := flag.Bool("mbc1", false, "expect a 64 KiB MBC1 image in stream mode")
 	fast := flag.Bool("fast-cip", false, "dedicated single-writer stream with multi-service polls and bulk readers")
+	table := flag.Bool("data-table", false, "exclusive stream with registered CIP video table and fast polling")
 	video := flag.Bool("stream", false, "drive a local display from stdin, using GbCommand")
 	execute := flag.Bool("execute", false, "write GbCommand for a matching trace on stdin")
 	limit := flag.Duration("timeout", 15*time.Second, "response deadline per command")
 	flag.Parse()
+	if *table && !*video {
+		return errors.New("-data-table requires -stream")
+	}
 	if *fast && !*video {
 		return errors.New("-fast-cip requires -stream")
 	}
@@ -283,8 +287,11 @@ func run() error {
 	}
 	if *video {
 		var mode *fastCIP
-		if *fast {
+		if *fast || *table {
 			mode = &fastCIP{multi: c.ReadMulti, open: func() (bulkReader, error) { return open() }}
+			if *table {
+				mode.table = &videoTable{client: c}
+			}
 		}
 		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit, *banked, mode), check())
 	}

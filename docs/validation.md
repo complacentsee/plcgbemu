@@ -197,6 +197,25 @@ A separate Chrome test ran fixed, adaptive, adaptive, fixed at the 60 FPS settin
 
 All four long replays and all four browser setup replays matched the reference PC, block count, scan count, display bytes and final 64 KiB guest memory. All 400 browser frames matched the reference pixels. The physical controller reported zero major and minor faults.
 
+### Registered video table
+
+`--data-table` uses gologix class `0xB2` to register the whole 105-DINT array and the command as two slots. Both this mode and `--fast-cip` already return all 96 change slots, telemetry and completion markers in a single poll. The difference is how the poll identifies those values. See the [wire layout and lifecycle](design.md#registered-video-table).
+
+On a paused physical L61/B, 120 reads of each type alternated on the same 500-byte connection. Median time was 3.024 ms for a Multiple Service Packet (MSP) and 2.883 ms for the two-slot table. All 106 DINTs matched. A separate experiment with 106 individual table registrations returned the same data but took 3.068 ms at the median, close to its paired 3.070 ms MSP baseline.
+
+The installed 576-section project at `51bb4a6` ran four 1,250-update replays in the order table, MSP, MSP, table. Both modes used adaptive polling. The rows below pool two runs per method, using updates 560–1249. Overhead is the bridge interval minus PLC `FrameUs`. Link rate is the number of updates divided by total bridge time.
+
+| Method | Gameplay updates | Requests | Mean PLC | Mean overhead | Link p95 | Updates/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MSP | 1,380 | 3,395 | 20.991 ms | 6.668 ms | 38.495 ms | 36.15 |
+| Registered table | 1,380 | 3,395 | 20.958 ms | 6.073 ms | 37.963 ms | 37.00 |
+
+In this sample the table reduced mean overhead by 8.9% and increased gameplay throughput by 2.3%. During the shorter title-screen updates (1–499), throughput rose from 80.85 to 85.42 updates/s. `FrameUs` measures game execution. These results cannot isolate controller CPU usage for communication services. Network timing varied between runs.
+
+A separate Chrome test targeted 60 FPS. After a 725-update replay, each run held Down for 100 draws. The two MSP runs came first and last (35.06 and 34.86 FPS). The table runs came in between (34.92 and 35.60 FPS). The table adds four requests on attachment to an existing frame, including the initial comparison. Select it explicitly with `--data-table`.
+
+All eight replays matched the reference program counter, block and scan counts, video data and final 64 KiB memory snapshots. All 400 browser frames matched the reference pixels. The L61 reported no major or minor faults.
+
 ### Register and flag assignments at trace exits
 
 The ROM optimizer can now move register computations to the path taken when two translated sections cannot run together. Instructions that only read a shared input can still execute before the guard. A write to that input, a use of the result or a memory read in the candidate computation prevents the move.

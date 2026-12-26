@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Fast mode is for a dedicated, single-writer session. The last service in
+// Fast mode is for a dedicated, single-writer session. The last slot in
 // each video poll reads the command, just as a separate preflight read would.
 // Consume that result at most once and never after a pause, reset or refresh.
 const guardLifetime = 5 * time.Millisecond
@@ -25,11 +25,23 @@ type videoRead struct {
 }
 
 type fastCIP struct {
+	table          *videoTable
 	multi          func(any, ...any) error
 	open           func() (bulkReader, error)
 	checked        time.Time
 	previous, last time.Duration
 	backoff        time.Duration
+}
+
+func (f *fastCIP) readVideo(p *packet) (int32, error) {
+	if f.table != nil {
+		return f.table.read(p)
+	}
+	m := videoRead{Video: p[:]}
+	if err := f.multi(&m); err != nil {
+		return 0, fmt.Errorf("read video and command: %w", err)
+	}
+	return m.Command, nil
 }
 
 func (f *fastCIP) consume(now time.Time) bool {

@@ -214,6 +214,16 @@ The optional `--fast-cip` path uses the same project, command encoding, timeout 
 - The first video read starts up to 5 ms before predicted completion, with at most 31 ms of waiting after a write. The prediction uses the shorter of the last two PLC times. If the actual time is within 2 ms of the prediction and the wait was below the cap, a retry moves the next read 0.5 ms later. A first-read hit moves it 75 µs earlier. The lead stays between zero and 5 ms. This lets the client overlap the read with PLC execution while reducing retries on low-latency links. A full transfer or invalid execution time clears the history. After ten missed polls the retry interval increases to 15 ms to reduce traffic during long transitions.
 - Bulk transfers use up to four standard connections. The primary and up to three temporary readers take non-overlapping chunks of up to 110 DINTs. If an extra connection cannot open, the available readers finish the queue. A failed read or invalid byte fails the transfer. All workers finish and release their connections before the idle checks and the next write. The viewer verifies every cartridge byte and refreshes the complete display on overflow as usual.
 
+### Registered video table
+
+`--data-table` uses the fast client's adaptive timing, command guard and bulk readers. It selects the registered table for video polls even if `--fast-cip` is also specified. The default client and the Multiple Service Packet path remain available.
+
+After verifying the project and cartridge, the Go client creates one temporary gologix data table (CIP class `0xB2`). It calls `DataTableAddTag` twice, registering all of `GbVideo` as a single 420-byte array and `GbCommand` as a 4-byte DINT. Registering the array together avoids expanding it to 105 entries. Setup also compares all video words with a plain read while idle, before the first write.
+
+Each `DataTableReadBuffer` request names the instance. The response has two batch IDs of two bytes each and 424 bytes of data. The client checks the length, IDs, command, packet version, guest fault and frame markers. A stale frame still requires a retry. A format or service error stops the stream. The client requests deletion on stream exit, including after partial registration. Use Ctrl+C in the Python viewer for orderly shutdown.
+
+This table holds references to the existing change packet. The PLC still records display writes. The ordinary startup, reset and overflow reads of `GbMem` are unchanged. No new controller tags or application logic are required.
+
 ## Controller test procedure
 
 1. Use a disposable emulated L61 with v20 firmware and no physical I/O. Confirm the generated project opens, arrays have the expected sizes and all routines verify. Check the task watchdog and confirm controller fault counts remain unchanged.

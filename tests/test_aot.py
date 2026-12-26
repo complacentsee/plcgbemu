@@ -258,35 +258,40 @@ class SpecializationTests(unittest.TestCase):
     def test_chained_execution_matches_interpreter_across_scans(self):
         rom = flag_demo()
         for schedule in (DEFAULT.schedule, Schedule(1, 128)):
-            blocks = aot.profile(rom, schedule, bytes(3), 16)
-            capacity = schedule.blocks_per_scan * runtime.BATCH
-            heads = dict(aot.traces(blocks, capacity))
-            direct = Machine(rom, schedule, runtime=True)
-            reference = Machine(rom, schedule, runtime=True)
-            state = direct.state
-            for key in (0, 1, 8, 2, 0):
-                reference.frame(key)
-                state.update(GbKeys=key, GbYield=0)
-                count = 0
-                while not state["GbYield"]:
-                    used = count % capacity
-                    block = heads.get(state["GbPC"])
-                    if block and not state["GbHalted"] and used + block.size <= capacity:
-                        state.update(GbSpan=block.size, GbBatch=used, GbWrite=0)
-                        for action in block.actions:
+            for rom_aot in (False, True):
+                with self.subTest(schedule=schedule, rom_aot=rom_aot):
+                    self.check_chained_execution(rom, schedule, rom_aot)
+
+    def check_chained_execution(self, rom, schedule, rom_aot):
+        blocks = aot.profile(rom, schedule, bytes(3), 16, rom_aot=rom_aot)
+        capacity = schedule.blocks_per_scan * runtime.BATCH
+        heads = dict(aot.traces(blocks, capacity))
+        direct = Machine(rom, schedule, runtime=True, rom_aot=rom_aot)
+        reference = Machine(rom, schedule, runtime=True)
+        state = direct.state
+        for key in (0, 1, 8, 2, 0):
+            reference.frame(key)
+            state.update(GbKeys=key, GbYield=0)
+            count = 0
+            while not state["GbYield"]:
+                used = count % capacity
+                block = heads.get(state["GbPC"])
+                if block and not state["GbHalted"] and used + block.size <= capacity:
+                    state.update(GbSpan=block.size, GbBatch=used, GbWrite=0)
+                    for action in block.actions:
+                        action.run(state)
+                    if state["GbWrite"]:
+                        for action in runtime.write_bus():
                             action.run(state)
-                        if state["GbWrite"]:
-                            for action in runtime.write_bus():
-                                action.run(state)
-                        self.assertLessEqual(used + state["GbSpan"], capacity)
-                        count += state["GbSpan"]
-                    else:
-                        for action in runtime.step():
-                            action.run(state)
-                        count += 1
-                    self.assertEqual(state["GbFault"], 0)
-                    self.assertLessEqual(count, reference.blocks * runtime.BATCH)
-                self.assertEqual((count + capacity - 1) // capacity, reference.scans)
-                self.assertEqual(direct.mem, reference.mem)
-                for name in set(SCALARS + ["GbTicks", "GbPhase"]) - {"GbTmp", "GbAddr"}:
-                    self.assertEqual(state[name], reference.state[name], name)
+                    self.assertLessEqual(used + state["GbSpan"], capacity)
+                    count += state["GbSpan"]
+                else:
+                    for action in direct.actions:
+                        action.run(state)
+                    count += 1
+                self.assertEqual(state["GbFault"], 0)
+                self.assertLessEqual(count, reference.blocks * runtime.BATCH)
+            self.assertEqual((count + capacity - 1) // capacity, reference.scans)
+            self.assertEqual(direct.mem, reference.mem)
+            for name in set(SCALARS + ["GbTicks", "GbPhase"]) - {"GbTmp", "GbAddr"}:
+                self.assertEqual(state[name], reference.state[name], name)

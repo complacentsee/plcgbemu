@@ -101,6 +101,24 @@ Checks used all 32,768 possible starting addresses with four randomized register
 
 Run `python3 -m unittest tests.test_romcode` for the public fixtures. They cover all base and CB encodings, overlapping entry points, relative branches, a computed jump, invalid and truncated entries, interrupts, timing and the generated memory layout.
 
+### ROM dispatch and scan boundaries
+
+The revised ROM build fits sections to the remaining scan budget, links up to eight sections across guarded work RAM writes and uses a balanced comparison tree for shared ST bodies. All three builds used the same private input sequence, L61 live profile and 384-section limit. The default build reproduced the original L5X byte for byte.
+
+Each build ran three times from a restored, paced emulated L61. The order rotated each round. The table shows the median of the three per-run statistics from controller `FrameUs` over updates 560–719. The last column restricts the timing to the 100 updates after training.
+
+| Build | Gameplay median | Gameplay p95 | Held-out median |
+| --- | ---: | ---: | ---: |
+| Default hot blocks (`04c07d5`) | 4.131 ms | 7.561 ms | 4.087 ms |
+| Original ROM tables (`b6cc36e`) | 4.342 ms | 8.375 ms | 4.245 ms |
+| Revised ROM tables | 4.157 ms | 8.496 ms | 4.092 ms |
+
+The revised build reduced median gameplay time by 4.3% against the original tables. The default build retained the lowest p95. Ranking updates by their median time across the three revised runs, the slowest eight updates accounted for 22.5% of all table lookups. They also needed more guest instructions, with a median of 2,043 versus 1,131 for the other 152 updates. These are emulator timings. Physical L61 performance remains unmeasured for both ROM builds.
+
+On updates 620–719, the revised build executed the same 115,412 guest instructions with 16,756 dispatches instead of 22,257. Table lookups fell from 4,121 to 3,659. Interrupt and DMA services remained at 200. The tables stayed at 82,096 bytes and compiled ST grew from 14,836 to 15,347 instructions. The longer 1,600-update replay showed the tradeoff. Total ROM dispatches fell from 296,543 to 243,548, but table lookups rose from 59,041 to 60,336.
+
+The revised project passed ACD round trip and Studio export checks. Both the 725- and 1,600-update replays matched the reference, with zero major or minor faults. Fresh startup and reset each matched all 65,536 guest bytes over CIP. Offline checks covered all ROM entry offsets in four randomized states and compared profiled execution and dispatch counts for Orbit, Orbit Tall and Frost at one and 16 blocks per scan. Run `python3 -m unittest tests.test_romperf tests.test_aot tests.test_romcode` for the public regression tests.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

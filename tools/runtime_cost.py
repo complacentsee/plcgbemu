@@ -15,25 +15,31 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
     keys = masks(keys)
     if not 0 <= train < len(keys):
         raise ValueError("leave at least one input after the training prefix")
-    blocks = {} if rom_aot and budget == 0 else aot.profile(rom, schedule, keys[:train], budget)
+    blocks = {}
+    if budget or not rom_aot:
+        blocks = aot.profile(rom, schedule, keys[:train], budget, rom_aot=rom_aot)
     machine = Machine(rom, schedule, runtime=True, rom_aot=rom_aot)
     machine.frame()
     for key in keys[:train]:
         machine.frame(key)
 
     capacity = schedule.blocks_per_scan * runtime.BATCH
+    needs_commit = {pc for pc, b in blocks.items() if aot.writes(b.actions, runtime.WRITE)}
     heads = set(blocks) - {b.successor for b in blocks.values()}
     translated = interpreted = dispatches = links = 0
     entries = services = 0
 
     def visit(state):
-        nonlocal position, remaining, successor, entries, services
+        nonlocal position, remaining, successor, entries, services, pending
         nonlocal translated, interpreted, dispatches, links
         if remaining:
             remaining -= 1
         else:
             pc = state["GbPC"]
-            linked = pc == successor and position % capacity != 0
+            linked = (
+                pc == successor and position % capacity != 0
+                and (not pending or aot.work_ram(state))
+            )
             block = blocks.get(pc) if linked or pc in heads else None
             if (
                 block
@@ -45,6 +51,7 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
                     links += 1
                 else:
                     dispatches += 1
+                pending = pc in needs_commit
                 successor = block.successor
                 remaining = block.size - 1
             else:
@@ -59,6 +66,7 @@ def measure(rom, keys, train, budget, schedule=DEFAULT.schedule, *, rom_aot=Fals
 
     for key in keys[train:]:
         position = remaining = 0
+        pending = False
         successor = None
         machine.frame(key, on_step=visit)
         if remaining:

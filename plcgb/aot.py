@@ -1,6 +1,6 @@
 """Build-time specialization of immutable ROM paths in the bounded runtime."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import partial
 
@@ -97,14 +97,16 @@ def translate(rom, start, limit):
     return Block(count, prune(forward(operations, {}), scratch, keep_nh=False))
 
 
-def profile(rom, schedule, buttons, budget):
+def profile(rom, schedule, buttons, budget, *, rom_aot=False):
     if not 1 <= budget <= 384:
         raise ValueError("expected 1–384 hot blocks")
     machine = Machine(rom, schedule, runtime=True)
     capacity = schedule.blocks_per_scan * rt.BATCH
     limit = min(d.MAX_BLOCK, capacity)
     candidates = {}
+    pending_writes = set()
     counts = Counter()
+    lengths = defaultdict(Counter)
     edges = Counter()
     previous = None
 
@@ -121,16 +123,25 @@ def profile(rom, schedule, buttons, budget):
             return
         if pc not in candidates:
             candidates[pc] = translate(rom, pc, limit)
+            if rom_aot and writes(candidates[pc].actions, rt.WRITE):
+                pending_writes.add(pc)
         block = candidates[pc]
-        # Match the controller's scan guard. If the candidate doesn't
-        # fit, the next instruction may be a useful entry in its own right.
-        if not block.size or used + block.size > capacity:
+        # Train on the prefix that actually fits. Never score a link across
+        # a scan boundary. The emitted trace still checks PC and capacity.
+        size = min(block.size, capacity - used)
+        if not size or (not rom_aot and size != block.size):
             previous = None
             return
         counts[pc] += 1
-        if used and previous is not None:
+        if rom_aot:
+            lengths[pc][size] += 1
+        if (
+            used
+            and previous is not None
+            and (previous not in pending_writes or work_ram(state))
+        ):
             edges[previous, pc] += 1
-        remaining = block.size - 1
+        remaining = size - 1
         previous = pc
 
     position = remaining = 0
@@ -138,15 +149,32 @@ def profile(rom, schedule, buttons, budget):
     for keys in buttons:
         position = remaining = 0
         machine.frame(keys, on_step=visit)
+    # Keep just one version per PC. A rare short scan should not truncate
+    # a section that usually runs in full.
+    shortened = set()
+    for pc, samples in lengths.items():
+        length = samples.most_common(1)[0][0]
+        if length != candidates[pc].size:
+            candidates[pc] = translate(rom, pc, length)
+            shortened.add(pc)
+    # Only full sections had room for a successor during training. Their
+    # outgoing edges describe a different ending PC from a shorter prefix.
+    if shortened:
+        edges = Counter({edge: n for edge, n in edges.items() if edge[0] not in shortened})
     ranked = sorted(
         counts, key=lambda pc: counts[pc] * candidates[pc].size, reverse=True
     )
     blocks = {pc: candidates[pc] for pc in ranked[:budget]}
-    link(blocks, counts, edges, capacity)
+    link(blocks, counts, edges, capacity, rom_aot=rom_aot)
     return blocks
 
 
-def link(blocks, counts, edges, capacity):
+def work_ram(state):
+    # At the next interpreter step an echo write has already been mapped.
+    return 0xC000 <= state[rt.WRITE] < 0xE000
+
+
+def link(blocks, counts, edges, capacity, *, rom_aot=False):
     """Join hot paths, keeping one copy of each body and limiting nesting."""
     paths = {pc: [pc] for pc in blocks}
     for (src, dst), hits in edges.most_common():
@@ -157,7 +185,7 @@ def link(blocks, counts, edges, capacity):
             left is right
             or left[-1] != src
             or right[0] != dst
-            or len(left) + len(right) > 4
+            or len(left) + len(right) > (8 if rom_aot else 4)
             or sum(blocks[pc].size for pc in left + right) > capacity
         ):
             continue
@@ -165,14 +193,18 @@ def link(blocks, counts, edges, capacity):
         # almost all entries come from this edge and it is usually taken.
         if hits < 2 or hits * 10 < 9 * counts[dst] or hits * 2 < counts[src]:
             continue
-        if writes(blocks[src].actions, rt.WRITE) or writes(
-            blocks[src].actions, "GbYield"
-        ):
+        if writes(blocks[src].actions, "GbYield"):
+            continue
+        if not rom_aot and writes(blocks[src].actions, rt.WRITE):
             continue
         blocks[src].successor = dst
         left.extend(right)
         for pc in right:
             paths[pc] = left
+
+
+# Only used under a C000..FDFF guard. Fold the echo into its work RAM alias.
+WORK_ADDRESS = Expr("AND", rt.WRITE, 0xDFFF)
 
 
 def traces(blocks, capacity):
@@ -194,8 +226,14 @@ def traces(blocks, capacity):
             )
             if writes(block.actions, rt.FAULT):
                 guard = Expr("AND", guard, Expr("=", rt.FAULT, 0))
+            more = []
+            if writes(block.actions, rt.WRITE):
+                guard = Expr("AND", guard, rt.within(rt.WRITE, 0xC000, 0xFE00))
+                # Commit before any subsequent read. On a guard miss the
+                # shared bus handler still owns the original pending write.
+                more.extend([Store(mem(WORK_ADDRESS), rt.DATA), Store(rt.WRITE, 0)])
             block = blocks[target]
-            more = [Store("GbSpan", span), *block.actions]
+            more.extend([Store("GbSpan", span), *block.actions])
             body.append(Branch(guard, more, []))
             body = more
         yield pc, Block(first.size, forward(actions, {}))

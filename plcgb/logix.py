@@ -31,6 +31,8 @@ VIDEO_VERSION = 47001
 
 def record_video(pad, address):
     """Record committed display writes, including those under an indirect bus guard."""
+    if address == aot.WORK_ADDRESS:
+        return
     if address in ("GbSP", Expr("+", "GbSP", 1)):
         # Stack guards restrict both bytes to work RAM or high RAM.
         return
@@ -250,7 +252,9 @@ def project(
     image = romcode.compile_image(rom) if rom_aot else None
     if hot_blocks and not runtime:
         raise ValueError("hot blocks require runtime mode")
-    blocks = aot.profile(rom, target.schedule, buttons, hot_blocks) if hot_blocks else {}
+    blocks = {}
+    if hot_blocks:
+        blocks = aot.profile(rom, target.schedule, buttons, hot_blocks, rom_aot=rom_aot)
     if runtime:
         engine.validate(rom)
         code = {}

@@ -37,7 +37,7 @@ The [runtime divider](docs/design.md#runtime-divider) advances with guest instru
 
 ### Translate frequently used code at build time
 
-Use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. The build runs the offline model once and links up to four sections that frequently run together. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
+Use `--hot-blocks` with a representative input sequence to generate a single L5X with short sections of guest code translated directly to Structured Text. By default the build runs the offline model once and links up to four sections that frequently run together. The PLC executes translated blocks when possible and handles other paths with the grouped opcode dispatcher. You can play with different inputs after downloading. No host-side translation runs during live play.
 
 ```sh
 python3 -m plcgb build --runtime --hot-blocks 64 --rom build/orbit.gb --keys RULDRULD
@@ -61,7 +61,7 @@ python3 -m tools.roundtrip --acd acd --runtime --rom-aot --hot-blocks 64 --rom b
 python3 -m tools.runtime_cost --rom-aot --rom build/orbit.gb --keys RULDRULD --train 4 --hot-blocks 64
 ```
 
-Offline play and trace use the generated tables for all ROM instructions. Builds can layer the existing profiled sections on top. Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
+Offline play and trace use the generated tables for all ROM instructions. Combining `--rom-aot` and `--hot-blocks` lets the compiler fit sections to scan boundaries and link up to eight of them, including guarded work RAM writes. See the [performance measurements](docs/validation.md#rom-dispatch-and-scan-boundaries). Omit `--hot-blocks` to build without training. The live viewer uses the same CIP interface for either project. The L5X, ACD and controller snapshots contain the cartridge and should stay private.
 
 ## Try Orbit
 

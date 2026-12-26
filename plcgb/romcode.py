@@ -21,10 +21,18 @@ class Image:
 
     def step(self):
         """Execute a prelinked entry. Neither opcode nor operand comes from GbMem."""
-        pages = {}
-        for key, actions in self.bodies.items():
-            pages.setdefault(key & ~15, {})[key] = actions
-        groups = {k: [rt.Case(rt.SEL, arms)] for k, arms in pages.items()}
+
+        def select(entries):
+            # Bound the length of linear CASE searches even for images
+            # with many distinct CB bodies.
+            if len(entries) <= 4:
+                return rt.Case(rt.SEL, dict(entries))
+            mid = len(entries) // 2
+            return Branch(
+                Expr("<", rt.SEL, entries[mid][0]),
+                [select(entries[:mid])],
+                [select(entries[mid:])],
+            )
 
         # Two unsigned 15-bit indices per DINT. Mask before division since
         # Logix rounds to nearest. All stored values fit a positive DINT.
@@ -43,7 +51,7 @@ class Image:
             Store(rt.WORD, Expr("table", rt.SEL, "GbPlan")),
             Store(rt.SEL, upper(rt.WORD)),
             Store(rt.WORD, mask(rt.WORD, 65535)),
-            rt.Case(mask(rt.SEL, 0x7FF0), groups),
+            select(sorted(self.bodies.items())),
             Branch(Expr("<>", rt.WRITE, 0), rt.write_bus(), []),
         ]
         return [

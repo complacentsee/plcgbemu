@@ -556,6 +556,36 @@ class ClockCodeTests(unittest.TestCase):
                 )
                 self.assertEqual(m.state["GbLo"], 0x13)
 
+    def test_case_order_preserves_ordinary_and_trained_entries(self):
+        from plcgb import cycle
+
+        rom = cartridge("04 18 fd")
+        # Two physical banks share a logical address. One site is
+        # trained and the other still uses ordinary dispatch.
+        rom[0x4000:0x4003] = bytes.fromhex("04 18 fd")
+        rom[0x8000:0x8003] = bytes.fromhex("05 18 fd")
+        rom[0xC000:0xC003] = bytes.fromhex("05 18 fd")
+        starts = (256, 0x4000)
+
+        def build(visits):
+            image = cycle.tables(rom, True)
+            layout = clockcode.link(rom, starts, image, visits=visits)
+            return image["GbEntry"], clockcode.dispatch(layout, True)
+
+        entries, plain = build({})
+        visits = {256: 2, 0x4000: 7, 0x8000: 6, 0xC000: 5, 0x3FFF: 100}
+        ranked_entries, ranked = build(visits)
+        self.assertEqual(entries, ranked_entries)
+        # Compare the code under every label, including unobserved arms.
+        self.assertEqual(plain, ranked)
+        row = entries[0x8000] & clockcode.ROW_MASK
+        self.assertEqual(next(iter(ranked.arms)), row)
+        for pc in (0x4000, 0x8000):
+            code = entries[pc]
+            columns = ranked.arms[code & clockcode.ROW_MASK][-1].arms
+            self.assertEqual(next(iter(columns)), code & clockcode.COLUMN_MASK)
+        self.assertNotEqual(list(plain.arms), list(ranked.arms))
+
     def test_profile_round_trip_and_held_out_replay(self):
         rom = cartridge("04 18 fd")
         starts = clockcode.profile(rom, Schedule(), b"", 4)

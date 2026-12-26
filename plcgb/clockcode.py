@@ -6,6 +6,7 @@ there is no room at the next dispatch either.
 """
 
 from collections import Counter
+from dataclasses import dataclass
 from functools import partial
 
 from . import cycle as c
@@ -39,6 +40,8 @@ SPAN_MASK = 0x3F0000
 # deadline is 257 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
 ID_UNIT = 1 << 22
 DOT_UNIT = 1 << 16
+ROW_MASK = 240 * ID_UNIT + TRAINED
+COLUMN_MASK = 15 * ID_UNIT
 
 
 def decode(rom, start):
@@ -266,7 +269,7 @@ def body(block, banked):
     return [While(c.both(repeat, room), [*work, c.inc("GbStride", cost)]), *final]
 
 
-def profile(rom, schedule, buttons, budget):
+def profile(rom, schedule, buttons, budget, *, visits=None):
     """Return physical entry addresses. Training affects selection only."""
     from .model import Machine
 
@@ -290,6 +293,10 @@ def profile(rom, schedule, buttons, budget):
             pc += s["GbOffset"]
             if pc < d.BANK:
                 return
+        # Include ordinary entries such as stack instructions that
+        # cannot start a trained block. Count physical sites separately.
+        if visits is not None:
+            visits[pc] += 1
         if pc not in candidates:
             candidates[pc] = tuple(decode(rom, pc))
         block = candidates[pc]
@@ -333,7 +340,15 @@ def profile(rom, schedule, buttons, budget):
     return tuple(sorted(counts, key=score, reverse=True)[:budget])
 
 
-def link(rom, starts, image):
+@dataclass(frozen=True)
+class Layout:
+    """Hashable dispatch inputs for the cached clocked step generator."""
+
+    blocks: tuple
+    weights: tuple
+
+
+def link(rom, starts, image, *, visits=None):
     """Decode from this machine's cartridge, never from a recorded trace."""
     if len(starts) > MAX_BLOCKS or len(set(starts)) != len(starts):
         raise ValueError("invalid clocked block count or duplicate entry")
@@ -346,7 +361,13 @@ def link(rom, starts, image):
             raise ValueError("not a clocked block entry")
         blocks.append(block)
     image["GbEntry"] = table(image["GbEntry"], blocks, rom)
-    return tuple(blocks)
+    weights = Counter()
+    if visits:
+        for pc, hits in visits.items():
+            code = image["GbEntry"][pc]
+            if code >= DOT_UNIT:
+                weights[code & ROW_MASK, code & COLUMN_MASK] += hits
+    return Layout(tuple(blocks), tuple(sorted(weights.items())))
 
 
 def stack(op):
@@ -432,7 +453,7 @@ def table(packed, blocks, rom):
     return result
 
 
-def dispatch(blocks, banked):
+def dispatch(layout, banked):
     """Use one row and one column lookup for either kind of entry.
 
     The row includes the trained bit. Keep the masks in their original
@@ -440,7 +461,17 @@ def dispatch(blocks, banked):
     """
     rows = {}
     code = "GbCode"
-    column = mask(code, 15 * ID_UNIT)
+    blocks = layout.blocks
+    weights = dict(layout.weights)
+    totals = Counter()
+    for (row, _), hits in weights.items():
+        totals[row] += hits
+
+    def columns(row, group):
+        # Preserve numeric order on ties, including unobserved entries.
+        keys = sorted(group, key=lambda col: (-weights.get((row, col), 0), col))
+        return rt.Case(mask(code, COLUMN_MASK), {col: group[col] for col in keys})
+
     for i, row in enumerate(ROWS):
         size = rt.SIZES[row[0]]
         setup = []
@@ -467,15 +498,17 @@ def dispatch(blocks, banked):
             if size == 1:
                 tail = [*tail, S("GbLastPlan", c.descriptor(op))]
             group[(SELECTOR[op] & 15) * ID_UNIT] = tail
-        rows[16 * i * ID_UNIT] = [*setup, *load, rt.Case(column, group)]
+        key = 16 * i * ID_UNIT
+        rows[key] = [*setup, *load, columns(key, group)]
     for start in range(0, len(blocks), 16):
         group = {
             j * ID_UNIT: body(block, banked)
             for j, block in enumerate(blocks[start : start + 16])
         }
-        rows[start * ID_UNIT + TRAINED] = [rt.Case(column, group)]
-    # Interleave early ordinary rows and the highest-ranked blocks.
-    return rt.Case(mask(code, 240 * ID_UNIT + TRAINED), dict(sorted(rows.items())))
+        key = start * ID_UNIT + TRAINED
+        rows[key] = [columns(key, group)]
+    keys = sorted(rows, key=lambda row: (-totals[row], row))
+    return rt.Case(mask(code, ROW_MASK), {row: rows[row] for row in keys})
 
 
 def latches():

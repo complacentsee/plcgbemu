@@ -675,6 +675,44 @@ All 480 completions matched the model on command, PC, blocks, scans, display byt
 
 Mean PLC time of 192.5 ms limits movement to 5.19 updates/s even with instant transport. At the observed mean overhead of 21.9 ms, 10 updates/s requires about 78.1 ms of PLC time, a further 59% reduction. The 20 updates/s stretch target leaves 28.1 ms for the controller.
 
+## Profiled CASE order
+
+This experiment keeps the 128 trained entries and [replay inputs](#reproducing-the-comparison) from `e6bcf13`. Only the order of the two nested `GbCode` CASE statements’ branches changed. The compiler sorts rows by their combined training visits and each row’s labels by their individual counts. A comparison that sorted both builds’ CASE labels numerically recovered identical L5X data and statements. A clean rebuild reproduced the tested L5X byte for byte.
+
+A diagnostic counted how many labels a linear search would visit, including the matching label at each level. It counted 1,415,744 instead of 1,657,299 during movement (14.6% fewer) and 1,536,982 instead of 1,905,832 on the held-out inputs (19.4% fewer). On the separate 32 KiB replay, updates 560–719 needed 1,640,977 instead of 1,868,928 (12.2% fewer). These estimates describe the order of the generated statements. They do not measure CP12 cycles. The acd_go report still counted 12,687 ST instructions with zero dangling references.
+
+The runs below use [the same measurement method](#validation-and-timing-method). Movement covers commands at indices 84–159. The longer interval spans indices 84–319, including the movement repeat. Only completed commands count. Changes count adjacent screens that differ, including comparison with index 83. Timing and call columns show medians unless labeled p95.
+
+### Paced L61 with profiled CASE order
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 24.12 | 33.01 | 27.10 | 3 | 35.462 | 33.596 |
+| Movement repeat | 76 | 3 | 24.59 | 33.48 | 27.66 | 3 | 34.976 | 33.135 |
+| Long run | 236 | 3 | 20.87 | 32.95 | 23.90 | 3 | 43.995 | 32.064 |
+
+The three intervals used 286, 287 and 851 CIP requests over 2.143, 2.173 and 5.364 seconds, including 1.895, 1.921 and 4.602 seconds of controller time. There were 72, 72 and 172 screen changes. Both fresh emulators matched all commands, PC values, blocks, scans, display bytes and raster records. Both reported zero major or minor faults and used 484,513 of 524,288 user-memory DINTs. Mac one-minute load averages went from 5.55 to 4.75 and from 4.75 to 4.20.
+
+The original movement repeat at `aec8712` measured 3.40 updates/s. Against the [immediately preceding emulator runs](#paced-l61-with-counted-loops), the first movement run was faster and the repeat and longer replay were slightly slower. There is no clear emulator speedup from reordering alone.
+
+### Physical L61 with profiled CASE order
+
+Studio 20.01 verified the project online on a 1756-L61/B running 20.12.79. The first replay started on the freshly loaded project and the second started with a reset. Startup through update 83 took 34.850 and 32.892 seconds over the bridge. The first includes attachment. The PLC portion fell from 32.024 and 32.053 seconds to 27.199 and 27.194. The Mac one-minute load averages before, between and after the runs were 3.07, 3.98 and 3.14.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 178.85 | 244.09 | 206.45 | 9 | 4.734 | 4.485 |
+| Movement repeat | 76 | 3 | 179.63 | 244.58 | 207.77 | 9 | 4.713 | 4.465 |
+| Long run | 236 | 3 | 152.71 | 240.58 | 175.60 | 8 | 6.071 | 4.424 |
+
+All 152 movement updates and 160 held-out updates used less PLC time than their [previous counterparts](#physical-l61-with-counted-loops). The movement intervals used 14.023 and 14.037 seconds on the controller, about 4.1% less. They took 16.053 and 16.127 seconds overall, including 772 and 775 CIP calls. Mean time outside the PLC increased from 20.4 and 23.3 ms to 26.7 and 27.5 ms per update. End-to-end rates improved by 0.8% and 1.7%.
+
+The long run took 38.876 seconds overall, with 32.961 seconds on the PLC and 1,960 calls. Throughput improved by 2.5%. The 160 commands beyond training took 22.749 seconds, down from 23.422. As before, 72 of the 76 movement updates changed the screen, compared with 172 of 236 across the longer interval. The stationary portion makes the long run a poor estimate of sustained movement speed.
+
+All 480 commands matched the model on PC, blocks, scans, display bytes and raster. The first command after a fresh download replaced four bytes in the bridge cache. The prior test started with a reset from an existing game and replaced 1,166. Both produced the same screen. All subsequent changed-byte counts matched. Both runs reported zero major and minor faults. The controller used 483,351 of 524,288 user-memory DINTs, down 106 with 40,937 free.
+
+The two movement runs averaged 184.6 ms on the PLC and 27.1 ms outside it. Even instant transport would limit throughput to 5.42 updates/s. At this overhead, the 10 and 20 updates/s targets leave 72.9 and 22.9 ms respectively for controller work.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

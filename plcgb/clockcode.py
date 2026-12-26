@@ -33,7 +33,6 @@ CONDITIONAL_PAIR = (d.CALLS | d.RET) - {d.CALL, 0xC9, d.RETI}
 TRAINED = 1 << 15
 STACK = 1 << 30
 SPAN_MASK = 0x3F0000
-ID_MASK = 0x3FC00000
 # Compare and accumulate in the fields' original units. Only convert
 # elapsed dots at a bus read or when leaving the window. The longest
 # interval is 129 * DOT_UNIT and the largest selector is 255 * ID_UNIT.
@@ -312,11 +311,36 @@ def stack(op):
     return simplify(pair)
 
 
+# These register loads and ALU operations all begin with the same
+# read through HL at dot 8. Post-indexed and read/modify/write
+# instructions retain their own bus operations.
+HL_READ = tuple(op for op in range(0x46, 0xC0, 8) if op != d.HALT)
+
+
+def dispatch_rows():
+    """Group ordinary instructions by shared setup, 16 selectors per row."""
+    ops = rt.SIZES.keys() - BARRIER
+    rows = []
+    for size in (3, 2, 1):
+        group = [op for op in ops if rt.SIZES[op] == size and op not in HL_READ]
+        # Keep the stack instructions adjacent at the front of each group.
+        group.sort(key=lambda op: (op not in PAIR, op))
+        rows.extend(tuple(group[i : i + 16]) for i in range(0, len(group), 16))
+    rows.append(HL_READ)
+    if len(rows) > 16:
+        raise ValueError("clocked opcode selector overflow")
+    return tuple(rows)
+
+
+ROWS = dispatch_rows()
+SELECTOR = {op: 16 * i + j for i, row in enumerate(ROWS) for j, op in enumerate(row)}
+
+
 def table(packed, blocks, rom):
     """Keep the single-plan fallback in bits 0–14 for every physical PC.
 
     Bit 15 marks a trained entry. Bits 16–21 reserve its worst-case dots.
-    Bits 22–29 select the zero-based block or ordinary opcode. Bit 30
+    Bits 22–29 select the block or ordinary dispatch slot. Bit 30
     requires a stack guard. Zero duration ends a window.
     """
     result = [word >> shift & 32767 for word in packed for shift in (0, 16)]
@@ -326,7 +350,7 @@ def table(packed, blocks, rom):
         span = rt.clocks(op) + (
             4 if op in CONDITIONAL else 12 if op in CONDITIONAL_PAIR else 0
         )
-        result[i] |= (op << 22) | (span << 16) | (STACK if op in PAIR else 0)
+        result[i] |= (SELECTOR[op] << 22) | (span << 16) | (STACK if op in PAIR else 0)
     for i, block in enumerate(blocks):
         pos = block[0][0]
         result[pos] = (
@@ -335,30 +359,47 @@ def table(packed, blocks, rom):
     return result
 
 
-def ordinary(banked):
-    """Use the same register and bus operations for untrained addresses."""
-    groups = {}
-    for op in sorted(rt.SIZES.keys() - BARRIER):
-        ops = stack(op) if op in PAIR else actions(op, banked, rt.clocks(op))
-        setup = []
-        if op in PAIR:
-            setup.extend([S("GbStack", 0), S("GbTaken", 1)])
-        if rt.SIZES[op] == 2:
+def dispatch(blocks, banked):
+    """Use one row and one column lookup for either kind of entry.
+
+    The row includes the trained bit. Keep the masks in their original
+    positions so Logix can select both levels directly from GbCode.
+    """
+    rows = {}
+    code = "GbCode"
+    column = mask(code, 15 * ID_UNIT)
+    for i, row in enumerate(ROWS):
+        size = rt.SIZES[row[0]]
+        setup = [S("GbLastPlan", E("table", mask(code, 32767), "GbPlan"))]
+        if size == 2:
             setup.append(S(c.LO, mask("GbLastPlan")))
-        elif rt.SIZES[op] == 3:
+        elif size == 3:
             setup.append(S(c.WORD, mask("GbLastPlan", 65535)))
-        groups.setdefault((op & 240) * ID_UNIT, {})[op * ID_UNIT] = [
-            *setup,
-            c.inc(c.PC, rt.SIZES[op]),
-            *ops,
-        ]
-    return [
-        S("GbLastPlan", E("table", mask("GbCode", 32767), "GbPlan")),
-        rt.Case(
-            mask("GbCost", 240 * ID_UNIT),
-            {n: [rt.Case("GbCost", g)] for n, g in groups.items()},
-        ),
-    ]
+        setup.append(c.inc(c.PC, size))
+        # LD A,(HL) ends with the writeback to A. Share just the
+        # bus prefix, leaving every destination and ALU operation intact.
+        load = actions(0x7E, banked, 8)[:-1] if row == HL_READ else []
+        group = {}
+        for op in row:
+            assert rt.SIZES[op] == size
+            ops = stack(op) if op in PAIR else actions(op, banked, rt.clocks(op))
+            if op in PAIR:
+                ops = [S("GbTaken", 1), *ops]
+                if op in CONDITIONAL_PAIR:
+                    ops.insert(0, S("GbStack", 0))
+            assert ops[: len(load)] == load
+            # NOP has no work after the shared PC advance. Write its
+            # opcode explicitly to keep the Studio CASE arm nonempty.
+            group[(SELECTOR[op] & 15) * ID_UNIT] = ops[len(load) :] or [S(c.OP, op)]
+        rows[16 * i * ID_UNIT] = [*setup, *load, rt.Case(column, group)]
+    for start in range(0, len(blocks), 16):
+        group = {
+            j * ID_UNIT: body(block, banked)
+            for j, block in enumerate(blocks[start : start + 16])
+        }
+        rows[start * ID_UNIT + TRAINED] = [rt.Case(column, group)]
+    # Interleave early ordinary rows and the highest-ranked blocks.
+    return rt.Case(mask(code, 240 * ID_UNIT + TRAINED), dict(sorted(rows.items())))
 
 
 def latches():
@@ -378,18 +419,6 @@ def latches():
             [],
         ),
     ]
-
-
-def select(blocks, banked):
-    def tree(pairs):
-        if len(pairs) <= 5:
-            return rt.Case("GbCost", dict(pairs))
-        mid = len(pairs) // 2
-        return Branch(
-            E("<", "GbCost", pairs[mid][0]), [tree(pairs[:mid])], [tree(pairs[mid:])]
-        )
-
-    return tree([(i * ID_UNIT, body(block, banked)) for i, block in enumerate(blocks)])
 
 
 def time_limit(room):
@@ -518,11 +547,13 @@ def advance_clocks(stride, *, dma=False):
 def attempt(blocks, banked):
     """Run complete instructions and commit the device clocks once."""
 
+    # GbSpan holds the proposed end, in the same units as GbStride.
+    # A zero-duration barrier leaves it equal to the current elapsed
+    # time. A branch that costs less than reserved reduces it in place.
     span = "GbSpan"
     room = "GbRoom"
     code = "GbCode"
     stride = "GbStride"
-    pos = "GbPhysical" if banked else c.PC
     ready = c.both(
         c.eq("GbEnable", 0), c.either(c.ne(c.DOT, 0), c.eq(mask(c.LCD, 128), 0))
     )
@@ -533,15 +564,17 @@ def attempt(blocks, banked):
     # Check both directions before any push or pop. Avoid echo,
     # IE, the I/O page and pairs that straddle a memory region.
     plain = c.either(rt.within(c.SP, 0xC002, 0xDFFF), rt.within(c.SP, 0xFF82, 0xFFFE))
-    next_fetch = [
-        *(
-            [S(pos, c.PC), Branch(E(">", c.PC, 16383), [c.inc(pos, "GbOffset")], [])]
-            if banked
-            else []
-        ),
-        S(code, E("table", pos, "GbEntry")),
-        S(span, mask(code, SPAN_MASK)),
-    ]
+    # No table access beyond the logical ROM. The last two bytes of
+    # each physical bank have zero span and force the mapped fetch.
+    fetch = S(code, E("table", c.PC, "GbEntry"))
+    stop = E(">", c.PC, 32765)
+    if banked:
+        mapped = S(code, E("table", E("+", c.PC, "GbOffset"), "GbEntry"))
+        next_fetch = Branch(
+            E("<", c.PC, 16384), [fetch], [Branch(stop, [Exit()], [mapped])]
+        )
+    else:
+        next_fetch = Branch(stop, [Exit()], [fetch])
     plain_store = c.plain_store()
     # Test the successor's stack first. If it cannot execute, the previous
     # store still belongs to the normal bus. Avoid checking SP on non-stack
@@ -560,31 +593,24 @@ def attempt(blocks, banked):
             [Branch(plain_store, [S(c.mem(c.WRITE), c.DATA), S(c.WRITE, 0)], [Exit()])],
             [],
         ),
-        S("GbCost", mask(code, ID_MASK)),
-        Branch(
-            c.ne(mask(code, TRAINED), 0), [select(blocks, banked)], ordinary(banked)
-        ),
-        c.inc(stride, span),
-        S(room, E("-", room, span)),
-        Branch(
-            c.either(E(">", c.PC, 32765), E("<", room, 4 * DOT_UNIT + 1)), [Exit()], []
-        ),
-        *next_fetch,
+        dispatch(blocks, banked),
+        S(stride, span),
+        next_fetch,
+        S(span, E("+", stride, mask(code, SPAN_MASK))),
     ]
     start = [
         *time_limit(room),
         S(room, E("*", room, DOT_UNIT)),
-        S(code, "GbCost"),
         S(span, mask(code, SPAN_MASK)),
         S(stride, 0),
-        While(c.both(c.ne(span, 0), E("<", span, room)), advance),
+        While(c.both(c.ne(span, stride), E("<", span, room)), advance),
         Branch(
             c.ne(stride, 0),
             [S(stride, E("/", stride, DOT_UNIT)), *latches(), *advance_clocks(stride)],
             [S(stride, 4)],
         ),
     ]
-    return Branch(c.both(E(">", "GbCost", 65535), ready), start, [])
+    return Branch(c.both(E(">", code, 65535), ready), start, [])
 
 
 def dma_loop(banked):

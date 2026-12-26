@@ -145,10 +145,14 @@ The trained layout uses one `GbEntry` DINT per physical ROM byte. Omit `--hot-bl
 | 0–14 | Original single-instruction plan for the fallback and immediate operands |
 | 15 | Set for a trained block |
 | 16–21 | Worst-case dots. Zero stops the loop before the instruction |
-| 22–29 | Zero-based block number or ordinary opcode |
+| 22–29 | Zero-based block number or ordinary dispatch slot |
 | 30 | Set for an ordinary opcode that requires a stack check |
 
-The generated comparisons use the selector in its original bit position. The window budget, elapsed time and branch adjustments also keep the duration field's scale of 65,536 units per dot. The controller converts elapsed time back to dots for timed bus reads and the final clock update. All quotients are exact on Logix. The exclusive limit of 129 dots fits in 8,454,144 units.
+The compiler assigns ordinary dispatch slots in rows of up to 16 instructions. Each row shares the operand width and PC advance. One row also shares the read through HL at dot 8 for 15 load and arithmetic instructions. The compiler checks that each has the same bus operations before sharing them. Instructions that update HL or modify memory retain their own bus handling.
+
+The PLC selects a row using bit 15 and bits 26–29 of the entry. Bits 22–25 then select an instruction or block within that row. Both CASE expressions mask the same entry directly. The trained and ordinary slots can have the same number because their rows differ in bit 15. Build the entry table and executable together whenever the layout changes.
+
+The window limit stays fixed. `GbStride` measures elapsed time and `GbSpan` gives the proposed end time after the next instruction or block. A zero duration leaves those values equal and stops dispatch. An untaken conditional branch reduces the proposed end by its unused cycles before the PLC commits it. The controller keeps these times in units of 65,536 per dot to match the duration field. It converts elapsed time back to dots for timed bus reads and the final clock update. All quotients are exact on Logix. The exclusive limit of 129 dots fits in 8,454,144 units.
 
 The PLC keeps the last decoded plan throughout the window. An ordinary instruction loads just the immediate operand it needs. A trained block embeds its final plan as a constant. On exit the dispatcher restores the opcode, both operand latches, cost and stack flags of the last instruction executed, even if it already looked up a successor.
 

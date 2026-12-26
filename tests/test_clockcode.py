@@ -3,7 +3,7 @@
 import unittest
 from xml.etree import ElementTree as ET
 
-from plcgb import clockcode, logix
+from plcgb import clockcode, logix, runtime
 from plcgb.cycle_eval import compile_actions
 from plcgb.model import Machine
 from plcgb.target import Schedule
@@ -230,6 +230,52 @@ class ClockCodeTests(unittest.TestCase):
         m = self.compare(rom, setup=off, GbFrameDots=70000)
         self.assertEqual((m.state["GbDot"], m.state["GbFrameDots"]), (0, 70012))
         self.compare(rom, setup=off, GbFrameDots=70212, compiled=False)
+
+    def test_every_ordinary_dispatch_slot(self):
+        # A single trained NOP enables the window. Exercise all other
+        # opcodes through ordinary dispatch, with HALT at each exit.
+        ops = sorted(runtime.SIZES.keys() - clockcode.BARRIER)
+        self.assertEqual(set(clockcode.SELECTOR), set(ops))
+        self.assertEqual(len(set(clockcode.SELECTOR.values())), len(ops))
+        for banked in (False, True):
+            rom = bytearray([0x76]) * (65536 if banked else 32768)
+            rom[0x147:0x14A] = bytes((1, 1, 0)) if banked else bytes(3)
+            rom[256] = 0
+            offset = 0x4000 if banked else 0
+            start = 0x4000 + offset
+            for i, op in enumerate(ops):
+                pos = start + i * 4
+                rom[pos] = op
+                if runtime.SIZES[op] > 1:
+                    # A relative jump lands in the last byte of a slot.
+                    rom[pos + 1] = 0x75
+
+            full, fast = model(rom), model(rom, (256,))
+            initial = [m.state.copy() for m in (full, fast)]
+            memory = bytes(full.mem)
+            for i, op in enumerate(ops):
+                with self.subTest(op=hex(op), banked=banked):
+                    for m, state in zip((full, fast), initial):
+                        m.state.update(state)
+                        m.mem[:] = memory
+                        m.mem[0xC100:0xC102] = bytes([0x76, 0x76])
+                        m.state.update(
+                            GbPC=0x4000 + 4 * i,
+                            GbOffset=offset,
+                            GbSP=0xC100,
+                            GbH=0xC1,
+                            GbL=0,
+                            GbLine=5,
+                            GbMode=3,
+                            GbDot=104,
+                            GbBlank=252,
+                        )
+                    fast.cycle_step(fast.state)
+                    self.assertEqual(fast.state["GbRetire"], 2)
+                    self.assertEqual(fast.state["GbOp"], op)
+                    for _ in range(fast.state["GbStride"] // 4):
+                        full.cycle_step(full.state)
+                    check_boundary(full, fast, op)
 
     def test_cb_registers_and_full_selector_range(self):
         # One entry per possible CB operand. A leading NOP gives even

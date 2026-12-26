@@ -766,21 +766,26 @@ def fetch(rom_aot, banked, *, expanded=False, blocks=(), after=()):
         raw = [Branch(both(rt.within(PC, 0xFF80, 0xFFFD), eq("GbBug", 0)), simple, raw)]
     if rom_aot:
         eligible = both(E("<", PC, 32766), eq("GbBug", 0))
-        setup = []
         if banked:
             # A plan includes its operands. Re-read a possible split
             # instruction at either edge of the switchable window.
             eligible = both(eligible, either(E("<", PC, 16382), E(">", PC, 16383)))
-            setup = [
-                S("GbDispatch", PC),
-                Branch(E(">", PC, 16383), [inc("GbDispatch", "GbOffset")], []),
-            ]
-        addr = "GbDispatch" if banked else PC
+        entry = "GbCode" if blocks else "GbCost"
         if expanded:
-            # One descriptor per physical PC. The low 15 bits still
-            # identify the single-instruction fallback for every address.
-            setup.append(S("GbCost", E("table", addr, "GbEntry")))
+            # Load the first entry straight into the dispatch loop. If
+            # it cannot run, the low 15 bits still select its fallback.
+            fetch_entry = S(entry, E("table", PC, "GbEntry"))
+            if banked:
+                mapped = S(entry, E("table", E("+", PC, "GbOffset"), "GbEntry"))
+                fetch_entry = Branch(E("<", PC, 16384), [fetch_entry], [mapped])
+            setup = [fetch_entry]
         else:
+            setup = []
+            addr = "GbDispatch" if banked else PC
+            if banked:
+                setup.extend(
+                    [S(addr, PC), Branch(E(">", PC, 16383), [inc(addr, "GbOffset")], [])]
+                )
             index = E("/", mask(addr, 65534 if banked else 32766), 2)
             setup.extend(
                 [
@@ -793,7 +798,7 @@ def fetch(rom_aot, banked, *, expanded=False, blocks=(), after=()):
                 ]
             )
         lookup = [
-            S("GbCost", E("table", mask("GbCost", 32767), "GbPlan")),
+            S("GbCost", E("table", mask(entry, 32767), "GbPlan")),
             S(OP, E("/", mask("GbCost", 0xFF0000), 65536)),
             S(WORD, mask("GbCost", 65535)),
             S(LO, mask(WORD)),

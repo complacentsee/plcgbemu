@@ -23,6 +23,7 @@ type session struct {
 	last     int32
 	mem      [65536]byte
 	requests int
+	fast     *fastCIP
 }
 
 func (s *session) Read(name string, v any) error {
@@ -44,6 +45,13 @@ type picture struct {
 var areas = [][2]int{{0x8000, 0xa000}, {0xfe00, 0xfea0}, {0xff40, 0xff41}, {0xff42, 0xff44}, {0xff47, 0xff4a}}
 
 func (s *session) refresh() error {
+	if s.fast != nil {
+		var ranges []sample
+		for _, span := range areas {
+			ranges = append(ranges, sample{span[0], s.mem[span[0]:span[1]]})
+		}
+		return s.bulk("GbMem", ranges)
+	}
 	for _, span := range areas {
 		for i := span[0]; i < span[1]; i += 110 {
 			data := make([]int32, min(110, span[1]-i))
@@ -79,9 +87,18 @@ func (s *session) apply(words []int32) error {
 	return nil
 }
 
-func (s *session) poll() (packet, error) {
+func (s *session) poll(cmd int32) (packet, error) {
 	var p packet
-	if err := s.Read("GbVideo[0]", p[:]); err != nil {
+	if s.fast != nil {
+		s.requests++
+		m := videoRead{Video: p[:]}
+		if err := s.fast.multi(&m); err != nil {
+			return p, fmt.Errorf("read video and command: %w", err)
+		}
+		if m.Command != cmd {
+			return p, errors.New("controller command changed during video read")
+		}
+	} else if err := s.Read("GbVideo[0]", p[:]); err != nil {
 		return p, fmt.Errorf("read GbVideo (requires a video-enabled build): %w", err)
 	}
 	if p[1] != videoVersion {
@@ -96,8 +113,14 @@ func (s *session) poll() (packet, error) {
 func (s *session) capture(cmd int32, full bool) (picture, error) {
 	var out picture
 	deadline := time.Now().Add(s.limit)
-	for {
-		p, err := s.poll()
+	if !full {
+		if wait := s.fast.delay(); wait > 0 && wait < s.limit {
+			time.Sleep(wait)
+		}
+	}
+	for polls := 1; ; polls++ {
+		p, err := s.poll(cmd)
+		received := time.Now()
 		if err != nil {
 			return out, err
 		}
@@ -117,6 +140,7 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 				return out, err
 			}
 			s.last = cmd
+			s.fast.observe(full, p[6], received)
 			out = picture{Command: cmd, PC: p[3], Blocks: p[4], Scans: p[5], FrameUs: p[6], Changes: p[7], Requests: s.requests, Full: full}
 			for _, area := range areas {
 				out.Video = append(out.Video, s.mem[area[0]:area[1]]...)
@@ -129,7 +153,15 @@ func (s *session) capture(cmd int32, full bool) (picture, error) {
 		if time.Now().After(deadline) {
 			return out, fmt.Errorf("no video echo for %d", cmd)
 		}
-		time.Sleep(time.Millisecond)
+		// Startup and scene changes can take seconds. Stop issuing
+		// a read every millisecond after sustained misses.
+		interval := time.Millisecond
+		if s.fast != nil && polls >= 10 {
+			interval = 15 * time.Millisecond
+		}
+		if remaining := time.Until(deadline); remaining > 0 {
+			time.Sleep(min(remaining, interval))
+		}
 	}
 }
 
@@ -144,10 +176,10 @@ func (s *session) attach(rom []byte) (picture, error) {
 	if err := checkIdle(s, prev); err != nil {
 		return picture{}, err
 	}
-	if _, err := s.poll(); err != nil {
+	if _, err := s.poll(prev); err != nil {
 		return picture{}, err
 	}
-	if err := compareImage(s, rom); err != nil {
+	if err := s.compareROM(rom); err != nil {
 		return picture{}, fmt.Errorf("image check: %w", err)
 	}
 	if err := checkIdle(s, prev); err != nil {
@@ -165,8 +197,11 @@ func (s *session) advance(keys int) (picture, error) {
 	if keys < -1 || keys > 255 {
 		return picture{}, errors.New("expected a button byte or reset")
 	}
-	if err := s.exclusive(); err != nil {
-		return picture{}, err
+	fresh := s.fast.consume(time.Now())
+	if keys == -1 || !fresh {
+		if err := s.exclusive(); err != nil {
+			return picture{}, err
+		}
 	}
 	if keys == -1 {
 		if err := s.Write("GbCommand", int32(-1)); err != nil {
@@ -222,8 +257,8 @@ func (s *session) exclusive() error {
 }
 
 // Read one ROM, then a button mask per line. Never advance while idle.
-func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool) error {
-	s := &session{c: c, limit: limit}
+func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, banked bool, fast *fastCIP) error {
+	s := &session{c: c, limit: limit, fast: fast}
 	src := bufio.NewReader(in)
 	size := 32768
 	if banked {
@@ -253,6 +288,7 @@ func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, bank
 			inputs <- keys
 		}
 	}()
+	lastActivity := time.Now()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -270,7 +306,11 @@ func stream(c controller, in io.Reader, out io.Writer, limit time.Duration, bank
 			if err := enc.Encode(f); err != nil {
 				return err
 			}
+			lastActivity = time.Now()
 		case <-tick.C:
+			if s.fast != nil && time.Since(lastActivity) < 500*time.Millisecond {
+				continue
+			}
 			if err := s.exclusive(); err != nil {
 				return err
 			}

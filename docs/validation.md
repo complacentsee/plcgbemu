@@ -16,6 +16,19 @@ The table uses gameplay updates 560 through 719, indexed from zero. PLC time com
 
 The build used the first 620 updates to select 123 sections with a budget of 128. For the subsequent 100 updates outside that profile, median PLC time was 36.27 ms and link throughput was 16.77 updates/s. The translated build still spent 0.93–1.61 seconds on each of four transitions with full display refreshes. A separate 100-update live test in headless Chrome at the default 30 FPS target averaged 16.15 canvas draws per second. Its frames also matched the model. Both optimized builds passed separate 725- and 1,600-update runs on the paced emulator. These results describe one workload. The project files and cartridge stay private.
 
+### Live CIP performance
+
+With the same translated project, controller and firmware, four 725-update replays alternated the standard client and `--fast-cip`. Expected frames were computed before timing so the client could request successive updates immediately. All program counters, block and scan counts, display bytes and packet change counts matched. The 160-update gameplay sample uses the same indices as above. Overhead is the per-update difference between link time and PLC time.
+
+| Client | Attach incl. ROM verification | Median overhead | Median CIP calls | Link updates/s |
+| --- | ---: | ---: | ---: | ---: |
+| Standard, first run | 4.24 s | 26.25 ms | 6 | 15.23 |
+| Fast, first run | 1.47 s | 14.00 ms | 2 | 18.63 |
+| Standard, second run | 4.08 s | 25.54 ms | 6 | 15.24 |
+| Fast, second run | 1.32 s | 13.02 ms | 2 | 18.78 |
+
+A separate headless Chrome test played the same next 100 inputs after each of the last three runs, targeting 30 FPS. Measured canvas draw rates were 19.58, 15.54 and 19.63 FPS respectively. Median link overhead in those browser runs was 10.71, 23.97 and 10.13 ms. Each test verified the full guest memory before play and matched all 100 displayed frames to the reference. This is a dedicated single-writer lab test. Other networks and controller workloads can change the benefit. See [fast CIP mode](design.md#fast-cip-mode) for the command sampling tradeoff and connection usage.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

@@ -43,7 +43,14 @@ def main():
         default=0,
         help="specialize up to 256 runtime blocks using --keys or --buttons during build",
     )
+    parser.add_argument(
+        "--fast-cip",
+        action="store_true",
+        help="exclusive live session with combined video polls and up to four connections",
+    )
     args = parser.parse_args()
+    if args.fast_cip and args.command != "live":
+        parser.error("--fast-cip requires live")
     if args.hot_blocks and (not args.runtime or args.command != "build"):
         parser.error("--hot-blocks requires build --runtime")
     if args.runtime and args.eager_flags:
@@ -62,7 +69,9 @@ def main():
 
             if not 0 <= args.port <= 65535:
                 parser.error("port must be between 0 and 65535")
-            with closing(Bridge(args.controller, args.slot, rom, args.bridge)) as bridge:
+            with closing(
+                Bridge(args.controller, args.slot, rom, args.bridge, fast_cip=args.fast_cip)
+            ) as bridge:
                 return serve(rom, args.port, bridge=bridge)
         target = load(args.profile)
         machine = Machine(rom, target.schedule, runtime=args.runtime)

@@ -16,7 +16,7 @@ import (
 )
 
 type controller interface {
-	Read(string, any) error
+	reader
 	Write(string, any) error
 }
 
@@ -231,10 +231,14 @@ func run() error {
 	host := flag.String("controller", "", "dedicated test controller address or host:port (required)")
 	slot := flag.Int("slot", 0, "controller slot")
 	banked := flag.Bool("mbc1", false, "expect a 64 KiB MBC1 image in stream mode")
+	fast := flag.Bool("fast-cip", false, "dedicated single-writer stream with multi-service polls and bulk readers")
 	video := flag.Bool("stream", false, "drive a local display from stdin, using GbCommand")
 	execute := flag.Bool("execute", false, "write GbCommand for a matching trace on stdin")
 	limit := flag.Duration("timeout", 15*time.Second, "response deadline per command")
 	flag.Parse()
+	if *fast && !*video {
+		return errors.New("-fast-cip requires -stream")
+	}
 	if *banked && !*video {
 		return errors.New("-mbc1 requires -stream")
 	}
@@ -244,15 +248,22 @@ func run() error {
 	if *host == "" || *slot < 0 || *slot > 255 || *limit <= 0 {
 		return errors.New("specify -controller and a valid slot/timeout")
 	}
-	c := gologix.NewClient(*host)
-	path, err := gologix.ParsePath(fmt.Sprintf("1,%d", *slot))
-	if err != nil {
-		return err
+	open := func() (*gologix.Client, error) {
+		c := gologix.NewClient(*host)
+		path, err := gologix.ParsePath(fmt.Sprintf("1,%d", *slot))
+		if err != nil {
+			return nil, err
+		}
+		c.Controller.Path = path
+		c.AutoConnect = false
+		c.ConnectionSize = 500
+		if err = c.Connect(); err != nil {
+			return nil, err
+		}
+		return c, nil
 	}
-	c.Controller.Path = path
-	c.AutoConnect = false
-	c.ConnectionSize = 500
-	if err = c.Connect(); err != nil {
+	c, err := open()
+	if err != nil {
 		return err
 	}
 	defer c.Disconnect()
@@ -271,7 +282,11 @@ func run() error {
 		return err
 	}
 	if *video {
-		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit, *banked), check())
+		var mode *fastCIP
+		if *fast {
+			mode = &fastCIP{multi: c.ReadMulti, open: func() (bulkReader, error) { return open() }}
+		}
+		return errors.Join(stream(c, os.Stdin, os.Stdout, *limit, *banked, mode), check())
 	}
 	if !*execute {
 		for _, name := range []string{"GbReady", "GbDone", "GbCommand", "GbPC", "GbBlocks", "GbScans", "GbFrameUs", "GbFault", "GbFaultPC"} {
@@ -296,7 +311,7 @@ func readWords(c controller, addr int, data []int32) error {
 	return readArray(c, "GbMem", addr, data)
 }
 
-func readArray(c controller, tag string, addr int, data []int32) error {
+func readArray(c reader, tag string, addr int, data []int32) error {
 	name := fmt.Sprintf("%s[%d]", tag, addr)
 	// gologix returns a scalar for a one-element read, including a short tail.
 	var dst any = data

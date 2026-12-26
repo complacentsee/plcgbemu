@@ -1,6 +1,7 @@
 import base64
 import unittest
 from http.client import HTTPConnection
+from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -10,6 +11,19 @@ from plcgb.probe import pulse
 
 
 class PacketTests(unittest.TestCase):
+    @patch("plcgb.live.Bridge.exchange")
+    @patch("plcgb.live.subprocess.Popen")
+    def test_fast_cip_is_opt_in(self, popen, exchange):
+        for fast in (False, True):
+            rom = bytes(65536)
+            bridge = live.Bridge("lab", 0, rom, Path(__file__), fast_cip=fast)
+            argv = popen.call_args.args[0]
+            self.assertEqual("-fast-cip" in argv, fast)
+            self.assertIn("-stream", argv)
+            self.assertIn("-mbc1", argv)
+            exchange.assert_called_with(rom)
+            bridge.close()
+
     def test_display_memory(self):
         video = bytes(range(256)) * 32 + bytes([9]) * 160 + bytes([0x93, 1, 2, 3, 4, 5])
         ram = live.unpack(base64.b64encode(video))

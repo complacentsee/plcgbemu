@@ -31,7 +31,7 @@ def unpack(video):
 
 
 class Bridge:
-    def __init__(self, controller, slot, rom, executable):
+    def __init__(self, controller, slot, rom, executable, *, fast_cip=False):
         if len(rom) not in (32768, 65536) or not controller or not 0 <= slot <= 255:
             raise ValueError("live mode needs a controller, a valid slot and a 32 or 64 KiB ROM")
         if not executable.is_file():
@@ -41,7 +41,8 @@ class Bridge:
         print("Checking the controller and cartridge over CIP…", flush=True)
         self.proc = subprocess.Popen(
             [Path(executable).resolve(), "-controller", controller, "-slot", str(slot), "-stream"]
-            + (["-mbc1"] if len(rom) == 65536 else []),
+            + (["-mbc1"] if len(rom) == 65536 else [])
+            + (["-fast-cip"] if fast_cip else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )

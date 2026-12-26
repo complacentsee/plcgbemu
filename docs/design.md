@@ -161,6 +161,15 @@ On attachment, startup, reset or overflow, the client reads all 8,358 display by
 
 The viewer accepts one local request at a time. A step or reset must carry the last displayed command in `If-Match`. Loading the page only requests the current snapshot. During a pause, the bridge reads the command once per second without advancing the game. Reset sends `-1` to the idle scheduler, waits for RAM initialization and sends 256. Reset does not clear a latched guest fault.
 
+### Fast CIP mode
+
+The optional `--fast-cip` path uses the same project, command encoding, timeout and video packet. It assumes one exclusive writer. The browser still supplies the expected command with each step.
+
+- A Multiple Service Packet reads `GbVideo[0]` and then `GbCommand`. Both frame markers must match before the picture is accepted. A command mismatch or service error stops the viewer. A combined read counts as one CIP call in the monitor.
+- For the next step only, a command sample less than 5 ms old at the bridge can replace the separate pre-write read. Reset, full refresh, an expired sample or a missing sample always require a fresh read. This is a latency tradeoff. A different writer could intervene after the sample and before the next write. The check is not an atomic lock. When paused the bridge still checks ownership on the one-second timer.
+- The first poll can wait up to 31 ms after a write. It uses the smaller of the last two PLC times, capped at 36 ms, less a 5 ms lead. A full transfer clears this history. After ten missed polls the retry interval increases to 15 ms to reduce traffic during long transitions.
+- Bulk transfers use up to four standard connections. The primary and up to three temporary readers take non-overlapping chunks of up to 110 DINTs. If an extra connection cannot open, the available readers finish the queue. A failed read or invalid byte fails the transfer. All workers finish and release their connections before the idle checks and the next write. The viewer verifies every cartridge byte and refreshes the complete display on overflow as usual.
+
 ## Controller test procedure
 
 1. Use a disposable emulated L61 with v20 firmware and no physical I/O. Confirm the generated project opens, arrays have the expected sizes and all routines verify. Check the task watchdog and confirm controller fault counts remain unchanged.

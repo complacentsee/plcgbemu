@@ -69,6 +69,30 @@ class DisplayTests(unittest.TestCase):
         m[0xFE03] = 32
         self.assertEqual(display.pixels(m)[:8], bytes([1, 0, 0, 0, 0, 0, 2, 2]))
 
+    def test_scroll_wrap_and_tile_changes(self):
+        m = bytearray(65536)
+        m[0xFF40], m[0xFF47] = 0x99, 0xE4
+        m[0xFF42] = m[0xFF43] = 255
+        m[0x9FFF], m[0x9FE0], m[0x9C1F], m[0x9C00] = 1, 2, 3, 4
+        m[0x801E], m[0x802F] = 1, 128
+        m[0x8030], m[0x8031] = 1, 1
+        frame = display.pixels(m)
+        self.assertEqual(frame[:2], bytes([1, 2]))
+        self.assertEqual(frame[160:162], bytes([3, 0]))
+        m[0x8040] = 128
+        self.assertEqual(display.pixels(m)[161], 1)
+
+    def test_clipped_objects_still_use_line_slots(self):
+        m = bytearray(65536)
+        m[0xFF40], m[0xFF48] = 0x82, 0xE4
+        m[0x8000] = 128
+        for i in range(11):
+            m[0xFE00 + i * 4] = 16
+        m[0xFE00 + 10 * 4 + 1] = 8
+        self.assertEqual(display.pixels(m)[0], 0)
+        m[0xFE00] = 0
+        self.assertEqual(display.pixels(m)[0], 1)
+
     def test_unsupported_window(self):
         m = bytearray(65536)
         m[0xFF40] = 0xA1

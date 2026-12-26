@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 from plcgb import decode, logix
 from plcgb.model import Machine
 from plcgb.probe import cartridge, pulse
-from plcgb.target import Schedule, load
+from plcgb.target import DEFAULT, Schedule, load
 from tools.live_trace import trace
 
 
@@ -23,15 +23,29 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(controller.get("ProcessorType"), target.processor)
                 self.assertEqual(controller.get("MajorRev"), target.major_revision)
                 self.assertEqual(controller.get("MinorRev"), str(target.minor_revision))
+                self.assertEqual(controller.get("TimeSlice"), str(target.time_slice))
+                self.assertEqual(controller.get("ShareUnusedTimeSlice"), "1")
                 scheduler = "\n".join(
                     x.text for x in tree.findall('.//Routine[@Name="StepScan"]//Line')
                 )
-                self.assertIn("GbInit := GbInit + 128;", scheduler)
+                self.assertIn(f"GbInit := GbInit + {target.schedule.init_words};", scheduler)
                 execute = "\n".join(
                     x.text for x in tree.findall('.//Routine[@Name="ExecuteBlock"]//Line')
                 )
-                self.assertIn("GbCount < 8", execute)
-                self.assertIn("GbScans >= 2048", scheduler)
+                self.assertIn(f"GbCount < {target.schedule.blocks_per_scan}", execute)
+                self.assertIn(f"GbScans >= {target.schedule.max_scans}", scheduler)
+
+    def test_live_profile_only_changes_overhead(self):
+        live = load(Path("profiles/l61-v20-live.json"))
+        self.assertEqual(DEFAULT.time_slice, 20)
+        self.assertEqual(live.time_slice, 50)
+        self.assertEqual(live.schedule, DEFAULT.schedule)
+        for runtime in (False, True):
+            default = logix.project(pulse(), runtime=runtime)
+            self.assertEqual(
+                logix.project(pulse(), live, runtime=runtime),
+                default.replace(b' TimeSlice="20"', b' TimeSlice="50"'),
+            )
 
     def test_reject_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -41,6 +55,10 @@ class ProfileTests(unittest.TestCase):
                 {"software_revision": "19"},
                 {"minor_revision": True},
                 {"extra": 1},
+                {"time_slice": True},
+                {"time_slice": "50"},
+                {"time_slice": 0},
+                {"time_slice": 100},
                 {"schedule": {"init_words": 129}},
                 {"schedule": {"max_scans": 0}},
                 {"schedule": {"blocks_per_scan": 65}},

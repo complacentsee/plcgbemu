@@ -115,6 +115,8 @@ The bus permits ROM reads, video RAM, working RAM, object memory and high RAM. D
 
 The SM83 decoder and lowering operate on cartridge bytes. Controller details enter at project generation through [Target](../plcgb/target.py). The JSON profile sets the processor catalog number, the Logix software revision and the project minor revision. For example, 20.01 sets major revision 20 and a separate minor revision of 11 emits a 20.11 project. The lab controller ran firmware 20.12. The emitter does not detect or change installed firmware.
 
+The optional `time_slice` field sets the system overhead percentage in the generated controller project. It defaults to 20. The [live L61 profile](../profiles/l61-v20-live.json) uses 50. Both keep `ShareUnusedTimeSlice` enabled. This setting affects the entire controller, so use a dedicated lab device. The viewer does not change it when connecting. The offline model counts guest steps and scans without modeling communication scheduling.
+
 The optional schedule controls three independent limits. Defaults are 16 blocks per scan (range 1–64), 1,024 scans per command (1–65,536) and 256 DINTs per initialization scan (a divisor of 32,768 up to 1,024). The model and trace generator share the block and request limits. Only the controller runs the initialization scans. Smaller blocks-per-scan values can increase latency while reducing work per scan.
 
 The [example profiles](../profiles) exercise project generation across revisions and processors. Each additional controller still needs its own compatibility and timing checks. Changing a profile does not extend the guest instruction set.
@@ -157,7 +159,7 @@ The compiler instruments guest memory stores in the generated ST. A completed wr
 
 The scheduler clears both markers before execution and publishes the first marker last. The client checks for another writer before advancing, polls until both markers match the requested command and discards invalid packets. Only one client may control a PLC. The markers detect stale reads and cannot arbitrate simultaneous writers.
 
-On attachment, startup, reset or overflow, the client reads all 8,358 display bytes from `GbMem` and rechecks the command and fault state. The Go bridge sends this display memory to the Python renderer over local pipes. The browser receives only the 160 × 144 shade indices and telemetry. Matching background bytes, palette, scrolling and LCD settings allow reuse of the previous background. Objects are composited every update.
+On attachment, startup, reset or overflow, the client reads all 8,358 display bytes from `GbMem` and rechecks the command and fault state. The Go bridge sends this display memory to the Python renderer over local pipes. The browser receives only the 160 × 144 shade indices and telemetry. Matching background bytes, palette, scrolling and LCD settings allow reuse of the previous background. A changed map can reuse decoded rows keyed by each tile's full 16-byte pattern. The renderer selects up to ten objects per line in OAM order before applying X priority. The browser can reuse its loopback HTTP connection between updates. Each input still needs its own command check.
 
 The viewer accepts one local request at a time. A step or reset must carry the last displayed command in `If-Match`. Loading the page only requests the current snapshot. During a pause, the bridge reads the command once per second without advancing the game. Reset sends `-1` to the idle scheduler, waits for RAM initialization and sends 256. Reset does not clear a latched guest fault.
 

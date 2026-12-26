@@ -23,7 +23,7 @@ def validate(source, exported, rom, report):
     require(report["counters"]["st-routines-compiled"]["n"] == 3, "missing ST compilation")
     require(not report["gaps_by_class"]["withheld"], "mint withheld content")
 
-    for attr in ("ProcessorType", "MajorRev", "MinorRev"):
+    for attr in ("ProcessorType", "MajorRev", "MinorRev", "TimeSlice", "ShareUnusedTimeSlice"):
         require(
             source.find("Controller").get(attr) == exported.find("Controller").get(attr),
             f"controller {attr} changed",

@@ -15,6 +15,12 @@ def shade(palette, index):
     return (palette >> (index * 2)) & 3
 
 
+@lru_cache(maxsize=512)
+def tile_rows(pattern):
+    """Decode one immutable 16-byte tile into eight rows of palette indices."""
+    return tuple(bytes(tile_pixel(pattern, 0, x, y) for x in range(8)) for y in range(8))
+
+
 @lru_cache(maxsize=2)
 def background(vram, lcd, scroll_y, scroll_x, palette):
     """Reuse both shade and priority planes while only object RAM changes."""
@@ -22,14 +28,18 @@ def background(vram, lcd, scroll_y, scroll_x, palette):
     if not lcd & 1:
         return bytes(indices), bytes(indices)
     base = 0x1C00 if lcd & 8 else 0x1800
+    # Signed mode maps tile IDs 0..127 to patterns 256..383.
+    patterns = vram[:4096] if lcd & 16 else vram[4096:6144] + vram[2048:4096]
+    tiles = [tile_rows(patterns[i : i + 16]) for i in range(0, 4096, 16)]
+    first, skip = divmod(scroll_x, 8)
     for y in range(HEIGHT):
-        row = (scroll_y + y) & 255
-        for x in range(WIDTH):
-            col = (scroll_x + x) & 255
-            tile = vram[base + (row // 8) * 32 + col // 8]
-            if not lcd & 16 and tile < 128:
-                tile += 256
-            indices[WIDTH * y + x] = tile_pixel(vram, 16 * tile, col % 8, row % 8)
+        row, dy = divmod((scroll_y + y) & 255, 8)
+        start = base + row * 32
+        ids = vram[start : start + 32]
+        # One extra tile covers partial horizontal scrolling across the map edge.
+        visible = (ids + ids)[first : first + WIDTH // 8 + 1]
+        line = b"".join(tiles[tile][dy] for tile in visible)
+        indices[y * WIDTH : (y + 1) * WIDTH] = line[skip : skip + WIDTH]
     shades = bytes(shade(palette, i) for i in range(4)) + bytes(252)
     return bytes(indices), bytes(indices.translate(shades))
 
@@ -47,8 +57,16 @@ def pixels(ram):
         return plane
     height = 16 if lcd & 4 else 8
     out = bytearray(plane)
-    for y in range(HEIGHT):
-        visible = [i for i in range(0xFE00, 0xFEA0, 4) if 0 <= y + 16 - ram[i] < height][:10]
+    # The first ten objects intersecting a line qualify, even if clipped in X.
+    lines = [[] for _ in range(HEIGHT)]
+    for i in range(0xFE00, 0xFEA0, 4):
+        top = ram[i] - 16
+        for y in range(max(0, top), min(HEIGHT, top + height)):
+            if len(lines[y]) < 10:
+                lines[y].append(i)
+    for y, visible in enumerate(lines):
+        if not visible:
+            continue
         claimed = set()
         for i in sorted(visible, key=lambda i: ram[i + 1]):
             sy, sx, tile, flags = ram[i : i + 4]

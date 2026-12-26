@@ -28,6 +28,7 @@ class Target:
     software_revision: str
     minor_revision: int
     schedule: Schedule = Schedule()
+    time_slice: int = 20
 
     def __post_init__(self):
         if not isinstance(self.processor, str) or not re.fullmatch(
@@ -40,6 +41,8 @@ class Target:
             raise ValueError("expected software_revision like 20.01")
         if type(self.minor_revision) is not int or not 0 <= self.minor_revision <= 255:
             raise ValueError("invalid project minor revision")
+        if type(self.time_slice) is not int or not 1 <= self.time_slice <= 99:
+            raise ValueError("time_slice must be a whole percentage from 1 to 99")
         if not isinstance(self.schedule, Schedule):
             raise TypeError("invalid execution schedule")
 

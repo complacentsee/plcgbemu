@@ -78,6 +78,32 @@ class LocalBridge:
 
 
 class ViewerTests(unittest.TestCase):
+    def test_live_requests_reuse_connection_and_check_each_command(self):
+        bridge = LocalBridge()
+        with viewer.server(None, 0, bridge=bridge) as srv:
+            thread = Thread(target=srv.serve_forever, daemon=True)
+            thread.start()
+            client = HTTPConnection(srv.host, timeout=3)
+            try:
+                client.connect()
+                sock = client.sock
+                headers = {"Origin": "http://" + srv.host, "If-Match": "513"}
+                for path in ("/snapshot", "/step"):
+                    client.request("POST", path, b"\x02", headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(len(response.read()), 160 * 144)
+                    self.assertIs(client.sock, sock)
+                client.request("POST", "/step", b"\x01", headers)
+                response = client.getresponse()
+                self.assertEqual(response.status, 409)
+                response.read()
+                self.assertEqual(bridge.inputs, [2])
+            finally:
+                client.close()
+                srv.shutdown()
+                thread.join()
+
     @patch("plcgb.viewer.Machine", side_effect=AssertionError("live mode ran the model"))
     def test_authorized_single_step(self, _machine):
         bridge = LocalBridge()

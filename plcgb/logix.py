@@ -262,7 +262,7 @@ def project(rom, target=DEFAULT, *, eager_flags=False, runtime=False, hot_blocks
         ProcessorType=target.processor,
         MajorRev=target.major_revision,
         MinorRev=str(target.minor_revision),
-        TimeSlice="20",
+        TimeSlice=str(target.time_slice),
         ShareUnusedTimeSlice="1",
         MatchProjectToController="false",
     )

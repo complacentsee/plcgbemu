@@ -46,6 +46,24 @@ The median CIP call count stayed at two. The four full display refreshes outside
 
 The offline comparison checked each translated section with 36 randomized starting states. The generated project passed a Studio export comparison and 725- and 1,600-update emulator replays. Both hardware replays matched the reference PC, scan counts, block counts, display bytes and final 64 KiB memory image. All 200 browser frames matched the reference pixels and execution counts. No guest or controller faults were observed.
 
+### Live controller profile
+
+The optional [L61/B live profile](../profiles/l61-v20-live.json) changes only the system overhead time slice, from 20% to 50%, retaining unused time sharing. The ACD round trip, Studio export and online project all preserved both settings. The project used the same 384 sections, firmware, cartridge, 16-block scan limit and fast CIP client as above. It passed the 725- and 1,600-update emulator replays before download.
+
+Hardware timing follows the same 160-update link sample and subsequent 100 Chrome draws at a 30 FPS target. Overhead is the median of link time minus PLC time in the 160-update sample. The updated viewer caches decoded tiles, indexes objects by scan line and reuses the loopback HTTP connection. Each input still has to match the displayed command.
+
+| Profile and viewer | Median PLC | Median overhead | Link updates/s | Browser FPS | Draw p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20%, original, first | 21.93 ms | 14.93 ms | 25.38 | 26.33 | 47.5 ms |
+| 20%, original, reset | 21.86 ms | 14.83 ms | 25.38 | 25.94 | 47.4 ms |
+| 50%, original | 22.52 ms | 13.21 ms | 25.29 | 23.94 | 59.8 ms |
+| 50%, updated, first | 22.52 ms | 9.01 ms | 28.67 | 28.54 | 47.7 ms |
+| 50%, updated, reset | 22.51 ms | 12.71 ms | 23.22 | 26.30 | 50.9 ms |
+
+Host load varied substantially. The link sample runs without a browser, so changes in that column cannot be attributed to rendering. The 50% profile reduced median communication overhead in these runs and increased PLC execution time slightly. It did not sustain 30 FPS. The 20% default remains available without a profile. On each hardware run, the 725 updates matched the interpreter, the final 64 KiB snapshot matched the baseline and all 100 subsequent draws matched the original renderer. No guest or controller faults were reported.
+
+Two additional 1,250-update replays swept the first video poll timing. On the 50% project, among gameplay updates with 141–149 blocks, the first read succeeded 92% of the time with a 5 ms lead and 62% with a 6 ms lead. Earlier polls often needed a retry. Alternating the original retry delay with a shorter delay in eight-command groups gave similar mean link overhead (9.79 and 9.81 ms after discarding the initial command). The 425 updates ended with identical memory. The viewer retains the original poll timing and command guard.
+
 ### Ladder branch experiment
 
 On the paced L61 emulator, a synthetic 16-way selector tested the same conditional addition and copy in four forms. Each sample executed 256 selections. Each of three runs discarded one warm-up and measured 16 samples per case. Times below are the median of the three run medians in microseconds per selection, including loop overhead. Each result was checked against the expected accumulator.

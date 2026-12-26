@@ -15,6 +15,11 @@ def server(rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False):
     session_lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
+        # Reuse the loopback socket and handler thread between button samples.
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 10
+
         def log_message(self, *args):
             pass
 
@@ -36,6 +41,11 @@ def server(rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False):
         def do_GET(self):
             if self.headers.get("Host") != self.server.host:
                 return self.send_error(403)
+            if (
+                "Transfer-Encoding" in self.headers
+                or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+            ):
+                return self.send_error(400)
             if self.path != "/":
                 return self.send_error(404)
             page = PAGE.read_bytes()
@@ -52,7 +62,11 @@ def server(rom, port, schedule=DEFAULT.schedule, bridge=None, *, runtime=False):
             ):
                 return self.send_error(403)
             allowed = ("/step", "/reset", "/snapshot") if bridge else ("/step", "/reset")
-            if self.path not in allowed or self.headers.get("Content-Length") != "1":
+            if (
+                self.path not in allowed
+                or "Transfer-Encoding" in self.headers
+                or self.headers.get_all("Content-Length") != ["1"]
+            ):
                 return self.send_error(400)
             data = self.rfile.read(1)
             if not data:

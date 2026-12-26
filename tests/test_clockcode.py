@@ -548,6 +548,61 @@ class ClockCodeTests(unittest.TestCase):
                 self.assertEqual(bulk.count(f"GbDma := GbDma - {size};"), len(sources))
                 self.assertEqual(bulk.count(f"GbRoom := GbRoom - {4 * size};"), len(sources))
 
+    def test_halt_rows_preserve_timer_raster_and_window_trigger(self):
+        from plcgb.cycle import HALT_ROWS
+
+        rom = cartridge("00 76")
+        line = 143 - HALT_ROWS
+        dots = HALT_ROWS * 456
+        phase = 65532
+        falls = (phase % 256 + dots) // 256
+        for wy in (line, line + 1, 143, 144):
+            full, fast = model(rom), model(rom, (256,))
+            for m in (full, fast):
+                m.state.update(
+                    GbHalted=1, GbLine=line, GbMode=0, GbDot=380, GbPhase=phase,
+                    GbTimerBit=128, GbClockHigh=128, GbWin=3, GbWyHit=0,
+                )
+                m.state["GbRaster"][:] = [-1] * 432
+                m.mem[0xFF04] = 255
+                m.mem[0xFF05] = 255 - falls
+                m.mem[0xFF40:0xFF46] = bytes((0x91, 0xC0, 3, 9, line, 144))
+                m.mem[0xFF47:0xFF4B] = bytes((0xE4, 0xFC, 0xFF, wy))
+            fast.cycle_step(fast.state)
+            self.assertEqual(fast.state["GbStride"], dots)
+            self.assertEqual(fast.state["GbWyHit"], int(line < wy <= 143))
+            self.assertEqual(fast.mem[0xFF05], 255)
+            for _ in range(dots // 4):
+                full.cycle_step(full.state)
+            check_boundary(full, fast, wy)
+
+    def test_halt_rows_stop_before_an_event_or_visible_window(self):
+        from plcgb.cycle import HALT_ROWS
+
+        rom = cartridge("00 76")
+        for line, lyc, lcd, tima in (
+            (144 - HALT_ROWS, 240, 0x91, 0),  # Would enter VBlank.
+            (32, 32 + HALT_ROWS, 0x91, 0),  # LYC matches the final row.
+            (32, 36, 0x91, 0),  # LYC matches an interior row.
+            (32, 240, 0xB1, 0),  # A window may appear.
+            (32, 240, 0x91, 254),  # Timer overflow during the group.
+        ):
+            full, fast = model(rom), model(rom, (256,))
+            for m in (full, fast):
+                m.state.update(
+                    GbLine=line, GbDot=380, GbMode=0, GbHalted=1, GbPhase=0,
+                    GbTimerBit=128, GbClockHigh=0,
+                )
+                m.mem[0xFF04:0xFF06] = bytes((0, tima))
+                m.mem[0xFF40:0xFF42] = bytes((lcd, 0xC0))
+                m.mem[0xFF44:0xFF46] = bytes((line, lyc))
+                m.mem[0xFF4A] = line + 1
+            fast.cycle_step(fast.state)
+            self.assertEqual(fast.state["GbStride"], 456)
+            for _ in range(456 // 4):
+                full.cycle_step(full.state)
+            check_boundary(full, fast, (line, lyc, lcd, tima))
+
     def test_vblank_dma_barriers(self):
         rom = cartridge("00 76")
 

@@ -838,6 +838,46 @@ The longer replay took 36.910 seconds with 31.759 seconds of PLC time and 1,922 
 
 Movement averaged 177.8 ms on the controller plus 20.8 ms outside it. At the same overhead, 10 updates/s would allow 79.2 ms on the controller and 20 updates/s would allow 29.2 ms.
 
+## Grouping screen rows during HALT
+
+In the [previous build](#buffered-sprite-dma-copies), 7,126 of the 27,172 scheduler steps in the movement replay handled one screen row each while the CPU slept. The [new scheduler](design.md#clocked-rom-blocks) can handle 16 rows together. It checks the timer and the display first and still writes every row of the raster. The decision uses live device state and works with both flat and banked cartridges.
+
+The [same replay](#reproducing-the-comparison) used 128 trained blocks. On the 64 KiB cartridge, the first 76 movement commands took 21,382 steps and 206 scans, down from 27,172 steps and 241 scans. Guest time was exactly 5,337,024 dots each way. Across all 236 movement commands, scans fell from 739 to 581 and executed statements fell 5.78%. Both runs covered 16,572,864 dots. The last 160 commands, outside the training inputs, took 375 scans instead of 498.
+
+The benefit varied by game. Six of seven homebrew replays took fewer scans over 600 updates each. For example, gb-pong went from 1,200 scans to 600 and gameboy-helicopter went from 1,510 to 928. The seventh replay was unchanged. All seven matched their previous states and pictures. The separate 32 KiB replay kept the same scan counts across 733 commands.
+
+All 66 selected Mooneye tests and DMG Acid2 passed. A further 2,000 randomized HALT states across both cartridge layouts matched the four-dot reference, including 580 that took the full 16 rows. The compiler produced 12,595 ST instructions, up from 12,573, with no warnings or dangling references. Studio 20.01 opened and exported the project.
+
+### Paced L61 with grouped rows
+
+Each movement run completed 76 commands and changed the picture 72 times. The long run includes the repeat and changed the picture 172 times in 236 commands. [Updates/s](#validation-and-timing-method) counts completed commands over CIP. Changes/s counts only pictures that differed from the preceding picture.
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 53.10 | 95.33 | 62.51 | 6.5 | 13.767 | 13.042 |
+| Movement repeat | 76 | 3 | 55.98 | 83.01 | 69.08 | 7 | 13.770 | 13.045 |
+| Long run | 236 | 2 | 39.69 | 81.49 | 52.40 | 6 | 18.232 | 13.288 |
+
+The three intervals used 587, 544 and 1,496 CIP requests in 5.520, 5.519 and 12.944 seconds. The emulated PLC accounted for 4.551, 4.346 and 9.785 seconds. User memory rose by 643 DINTs to 482,767 of 524,288. Both runs matched the reference and reported zero major and minor faults. One-minute host load fell from 34.45 to 24.48 in the first run and to 17.13 in the second. The host was much busier than in the previous test, so these runs establish correctness but cannot isolate the speed difference.
+
+Four additional runs used the previous build first and last, with the new build in the middle. The previous build reached 25.93 and 30.33 updates/s. The new one reached 32.98 and 27.51. Host load ranged from 9.03 to 13.38. All four replays matched and ran without faults. The faster build changed between pairs, so the hardware runs below are the better guide to the gain.
+
+### Physical L61 with grouped rows
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 3 | 161.87 | 228.89 | 181.70 | 8 | 5.221 | 4.946 |
+| Movement repeat | 76 | 3 | 163.01 | 228.26 | 181.77 | 8 | 5.298 | 5.020 |
+| Long run | 236 | 2 | 135.40 | 225.19 | 154.05 | 7 | 6.927 | 5.049 |
+
+On the dedicated 1756-L61/B running 20.12.79, the PLC finished every movement command faster than the [previous build](#physical-l61-with-buffered-sprite-copies). PLC time fell 5.53% and 5.54% to 12.761 and 12.768 seconds. Including 696 and 682 CIP requests, the two runs took 14.558 and 14.344 seconds. Throughput rose 3.47% and 5.46%.
+
+The long run took 34.068 seconds, including 29.083 on the PLC and 1,735 requests. Throughput rose 8.34%. The last 51 commands had a static picture. Cutting the replay at the last picture change gives **6.10 updates/s and 5.67 picture changes/s** over 185 commands, up from 5.74 and 5.34. For the 109 commands beyond training through that last change, the rate rose from 6.38 to 6.81 updates/s.
+
+All 480 commands matched the expected program counter, blocks, scans, display bytes and raster. Both fault counts stayed at zero. User memory rose by 643 DINTs to 481,605 of 524,288, leaving 42,683 free. Startup took 32.970 seconds with attachment and 31.007 seconds after reset. One-minute host load averaged 10.22 before the first run, 11.83 between runs and 7.95 afterward.
+
+Across the two short movement samples, each command averaged 168.0 ms on the PLC and 22.2 ms outside it. At that overhead the PLC would need to finish in 77.8 ms to sustain 10 updates/s or 27.8 ms to sustain 20.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

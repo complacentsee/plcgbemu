@@ -171,6 +171,14 @@ def timer_store():
     ]
 
 
+def stat_latches():
+    """Publish the current LCD mode and LY coincidence bit."""
+    return [
+        S(STAT, either(either(mask(STAT, 120), 128), MODE)),
+        Branch(eq(LY, LYC), [S(STAT, either(STAT, 4))], []),
+    ]
+
+
 def active_stat():
     # All four sources feed a single interrupt line, including transitions
     # where two enabled conditions overlap.
@@ -185,8 +193,7 @@ def active_stat():
         ),
     )
     return [
-        S(STAT, either(either(mask(STAT, 120), 128), MODE)),
-        Branch(eq(LY, LYC), [S(STAT, either(STAT, 4))], []),
+        *stat_latches(),
         Branch(
             both(ne(mask(LCD, 128), 0), sources),
             [Branch(eq("GbStatLine", 0), [request(2)], []), S("GbStatLine", 1)],
@@ -867,34 +874,50 @@ def retire(port):
     ]
 
 
-def halted_row():
-    """Count the falling edges of the selected DIV bit over one whole row.
+# Bound the number of raster writes in a single clocked step.
+HALT_ROWS = 16
+
+
+def halted_row(lines=1):
+    """Count the falling edges of the selected DIV bit over whole rows.
 
     No CPU bus access occurs while halted. Stop before any TIMA overflow
     or possible STAT interrupt, even when that interrupt is masked by IE.
     """
+    duration = 456 * lines
     bit = "GbTimerBit"
     period = E("*", bit, 2)
     # Round down explicitly before division. Logix can round a DINT
-    # quotient to nearest, and DIV may wrap during this row.
+    # quotient to nearest, and DIV may wrap during the interval.
     phase = mask(DIV, E("-", period, 1))
-    whole = mask(E("+", phase, 456), E("-", 65536, period))
+    whole = mask(E("+", phase, duration), E("-", 65536, period))
     timed = [
         S("GbEdges", E("/", whole, period)),
         Branch(
             E("<", E("+", TIMA, "GbEdges"), 256),
             [
                 inc(TIMA, "GbEdges"),
-                S("GbClockHigh", mask(E("+", DIV, 456), bit)),
-                S("GbStride", 456),
+                S("GbClockHigh", mask(E("+", DIV, duration), bit)),
+                S("GbStride", duration),
             ],
             [],
         ),
     ]
-    safe = both(eq(mask(STAT, 56), 0), either(eq(mask(STAT, 64), 0), ne(E("+", LINE, 1), LYC)))
+    first = E("+", LINE, 1)
+    if lines == 1:
+        misses = ne(first, LYC)
+    else:
+        # Stay strictly before VBlank. Even if IE masks a STAT interrupt,
+        # the scheduler must stop before the interrupt request is latched.
+        misses = either(E("<", LYC, first), E(">", LYC, E("+", LINE, lines)))
+    safe = both(eq(mask(STAT, 56), 0), either(eq(mask(STAT, 64), 0), misses))
+    if lines > 1:
+        # A visible window advances its own counter. Use the single-line
+        # path whenever both the background and window are enabled.
+        safe = both(safe, both(E("<", LINE, 144 - lines), ne(mask(LCD, 33), 33)))
     return Branch(
         both(safe, both(eq(MODE, 0), eq("GbLate", 0))),
-        [Branch(eq(bit, 0), [S("GbStride", 456)], timed)],
+        [Branch(eq(bit, 0), [S("GbStride", duration)], timed)],
         [],
     )
 
@@ -908,11 +931,11 @@ def poll_clock_idle():
     return both(eq(mask(STAT, 120), 0), eq("GbTimerBit", 0))
 
 
-def idle_stride(banked=False):
-    """Cross one visible row only when the guest cannot observe its interior.
+def idle_stride(banked=False, *, group_rows=False):
+    """Cross visible rows only when the guest cannot observe their interior.
 
     Start and end late in HBlank, past the longest modeled sprite penalty.
-    A paused CPU advances 456 dots. An unchanged seven-M-cycle poll instead
+    HALT advances a whole number of rows. A seven-M-cycle poll instead
     takes 16 or 17 complete trips (448 or 476 dots), keeping its exact phase.
     Stop in HBlank at the latest on line 143, before the VBlank interrupt.
     """
@@ -947,7 +970,10 @@ def idle_stride(banked=False):
         [Branch(both(flags, poll), check_byte, [])],
         [],
     )
-    choose = Branch(eq("GbHalted", 1), [halted_row()], [Branch(quiet, [check_loop], [])])
+    halt = [halted_row()]
+    if group_rows:
+        halt = [halted_row(HALT_ROWS), Branch(eq("GbStride", 4), halt, [])]
+    choose = Branch(eq("GbHalted", 1), halt, [Branch(quiet, [check_loop], [])])
     safe = Branch(both(eq(either(ready, devices), 0), eq(PENDING, 0)), [choose], [])
     return [
         S("GbStride", 4),
@@ -955,20 +981,51 @@ def idle_stride(banked=False):
     ]
 
 
-def idle_row():
-    # LCD-off resets DOT to zero. No remaining device can write memory or
-    # request an interrupt in this interval. The next mode 2 resets OAM
-    # scratch. Preserve LY coincidence, window triggering and the raster.
+def idle_fill():
+    # Without a visible window all rows have the same scroll and palette.
+    # Track the WY match even if the window is enabled later in this frame.
+    wy = mem(0xFF4A)
+    return [
+        S("GbRoom", E("+", LINE, HALT_ROWS)),
+        Branch(
+            both(E(">", wy, LINE), E("<", wy, E("+", "GbRoom", 1))),
+            [S("GbWyHit", 1)],
+            [],
+        ),
+        S("GbPhysical", packed(LCD, mem(0xFF42), mem(0xFF43))),
+        S("GbLastPlan", packed(mem(0xFF47), mem(0xFF48), mem(0xFF49))),
+        While(
+            E("<", LINE, "GbRoom"),
+            [
+                inc(LINE),
+                S(E("table", LINE, "GbRaster"), "GbPhysical"),
+                S(E("table", E("+", LINE, 144), "GbRaster"), "GbLastPlan"),
+                S(E("table", E("+", LINE, 288), "GbRaster"), 0),
+            ],
+        ),
+    ]
+
+
+def idle_row(*, group_rows=False):
+    single = [
+        inc(DOT, E("-", "GbStride", 456)),
+        inc(LINE),
+        Branch(eq(LINE, mem(0xFF4A)), [S("GbWyHit", 1)], []),
+        *capture(),
+    ]
+    render = single
+    if group_rows:
+        render = [Branch(eq("GbStride", HALT_ROWS * 456), idle_fill(), single)]
+    # A poll requires all STAT sources disabled. A halted CPU also
+    # permits coincidence IRQs only when this interval misses LYC.
     return [
         S(DIV, mask(E("+", DIV, "GbStride"), 65535)),
         S(mem(0xFF04), high(DIV)),
         inc("GbFrameDots", "GbStride"),
-        inc(DOT, E("-", "GbStride", 456)),
-        inc(LINE),
+        *render,
         S(LY, LINE),
-        Branch(eq(LY, mem(0xFF4A)), [S("GbWyHit", 1)], []),
-        *active_stat(),
-        *capture(),
+        *stat_latches(),
+        S("GbStatLine", 0),
     ]
 
 
@@ -1194,6 +1251,6 @@ def step(rom_aot=False, skip_idle=False, banked=False, blocks=()):
     return [
         Branch(changed, [*sample, S("GbSampleKeys", "GbKeys")], []),
         S(WRITE, 0),
-        *idle_stride(banked),
-        Branch(eq("GbStride", 4), tick, idle_row()),
+        *idle_stride(banked, group_rows=bool(blocks)),
+        Branch(eq("GbStride", 4), tick, idle_row(group_rows=bool(blocks))),
     ]

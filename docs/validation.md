@@ -1139,6 +1139,67 @@ In the 64 KiB build, 126 of the 128 selected blocks contained at least two instr
 
 The 128 handlers covered 256 entry addresses. acd_go compiled 12,230 ST instructions and translated 15,033 operands. Compared with the mode-specific scheduler alone, movement used 111,694 dispatches instead of 113,798. Model statements fell 6.49% at startup, 0.38% during movement, 0.58% beyond training and 0.96% in the 32 KiB gameplay sample. Both replays passed the four-dot comparison. The number of scans stayed the same. The trial passed an ACD round trip. Hardware and paced emulator measurements above exclude this experiment.
 
+## Sharing compiled blocks across banks
+
+When a game has several copies of the same loop, [one compiled handler](design.md#clocked-rom-blocks) can run them all. The compiler now adds the training scores of all copies before choosing which blocks to compile. On this 64 KiB cartridge, 128 handlers covered 291 addresses. Raising the budget to 176 covered 344 addresses. One handler served 27 addresses.
+
+To separate the effect of sharing from the larger budget, I ran both sizes with and without sharing. The numbers below count statements executed in the offline model. The two columns without sharing use `008c83e`.
+
+| Replay | Separate, 128 | Shared, 128 | Separate, 176 | Shared, 176 |
+|---|---:|---:|---:|---:|
+| 64 KiB startup, 0–83 | 6,990,691 | 6,533,191 | 6,956,856 | 6,475,071 |
+| 64 KiB movement, 84–159 | 3,247,032 | 3,228,645 | 3,192,489 | 3,171,024 |
+| 64 KiB beyond training, 160–319 | 4,257,838 | 4,229,077 | 4,194,010 | 4,162,629 |
+| 32 KiB gameplay, 560–719 | 4,275,888 | 4,242,452 | 4,132,899 | 4,106,016 |
+
+At 176 blocks, sharing alone saved 6.93% at startup and 0.67% during movement. Most of the 2.34% movement saving over the previous 128-block build came from the larger budget. The 32 KiB gameplay sample used 3.97% fewer statements than its original 128-block build.
+
+Only `GbEntry` and `ExecuteBlock` changed in the L5X. With sharing at 128 blocks, acd_go compiled 12,204 ST instructions and translated 15,003 operands, down from 12,580 and 15,416. At 176 shared blocks it compiled 13,658 instructions and translated 16,720 operands. Both builds passed the ACD round trip without warnings or dangling references. Studio 20.01 opened and exported the 176-block project.
+
+The live comparisons below use **176 shared blocks** against the [previous 128-block project](#choosing-the-next-deadline-by-lcd-mode). To reproduce them, use the [same commands and inputs](#reproducing-the-comparison) and change every `--hot-blocks 128` to `--hot-blocks 176` for the new build. Keep `--train 159`. The last 160 updates never enter training.
+
+### Paced L61 with shared blocks
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 22.31 | 32.80 | 25.91 | 3 | 37.354 | 35.388 |
+| Movement repeat | 76 | 2 | 23.26 | 33.74 | 26.58 | 3 | 36.021 | 34.125 |
+| Long run | 236 | 2 | 19.11 | 32.02 | 21.98 | 3 | 46.642 | 33.993 |
+
+The bridge took 2.035, 2.110 and 5.060 seconds including 300, 300 and 885 CIP requests. Emulated PLC time totaled 1.760, 1.835 and 4.252 seconds. One-minute host load went from 3.56 to 3.32 to 3.33. The project used 505,035 of 524,288 user-memory DINTs. The original paced repeat at `aec8712` ran at 3.40 updates/s.
+
+I also ran the previous project first and last, with two runs of the new project in between. Movement ran at 40.09, 41.67, 41.68 and 40.91 updates/s in that order. The pooled gain was 2.91%. Host load ranged from 2.85 to 3.20. The difference between sessions was larger than this gain. All six runs matched the model and reported zero major and minor faults.
+
+### Physical L61 with shared blocks
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 147.88 | 208.69 | 175.23 | 8 | 5.570 | 5.277 |
+| Movement repeat | 76 | 2 | 147.84 | 208.81 | 172.60 | 8 | 5.692 | 5.392 |
+| Long run | 236 | 2 | 123.70 | 204.20 | 144.24 | 7 | 7.393 | 5.388 |
+
+The physical 1756-L61/B on 20.12.79 ran 147 of the 152 movement commands faster on the PLC. Across both runs, controller time fell 1.23% and throughput over CIP rose 1.16% from 5.57 to **5.63 updates/s**, with **5.33 picture changes/s**. The controller averaged 152.4 ms per update and the bridge added 25.2 ms. At that overhead, the PLC would have 74.8 ms to reach 10 updates/s and 24.8 ms to reach 20.
+
+Controller time was consistent at 11.578 and 11.589 seconds. The bridge took 13.644 and 13.353 seconds including 705 and 679 CIP requests. The first run was 0.78% slower end to end than the previous build, while the repeat was 3.13% faster. Startup took 30.580 seconds with attachment and 28.796 seconds after reset.
+
+The long interval took 31.924 seconds including 26.622 seconds on the PLC and 1,736 CIP requests. Throughput rose 4.36%, with much of that gain outside the PLC. The last 51 commands produced no visible change. Through the last change at update 268, the rates were **6.54 updates/s and 6.08 picture changes/s**. For the 109 commands beyond training through that change, they were 7.29 and 6.69 respectively.
+
+All 480 commands matched the model on program counter, blocks, scans, graphics bytes and raster. Both runs reported zero major or minor faults. One-minute host load went from 2.60 to 2.43 to 2.57. The larger build used 503,873 of 524,288 DINTs, an increase of 21,530. That leaves only 20,415 DINTs free on this controller. Check the size of each cartridge project before choosing the larger budget.
+
+### Checking the shared handlers
+
+All 65,536 entry words kept their original fallback plan and stack check. At every shared address the decoded operations, operands and durations matched the selected block. Another 15,768 comparisons started from randomized CPU and device states, 24 at each of 344 banked and 313 flat cartridge addresses. All matched the four-dot model. Regression tests cover overlapping matches, bank boundaries, relative branches and an absolute branch that forms a loop at only one address.
+
+The banked and flat replays matched the four-dot reference for 320 and 733 updates respectively, including guest time, CPU, devices, memory and raster. Movement fell from 113,798 to 106,239 handler calls. The largest scan fell from 31,842 to 31,001 model statements. Scheduler slots rose from 19,132 to 19,199, with the same 176 scans and 5,337,024 dots. The long interval used 528 scans for 16,572,864 dots in both builds.
+
+All 66 selected Mooneye tests and DMG Acid2 passed. Each of seven homebrew games passed a 600-update replay and an ACD round trip. None needed additional scans.
+
+### Where the next gain could come from
+
+An offline count split the 3,171,024 movement statements by the part of the runtime that executed them. The 106,239 trips through the ROM dispatcher spent 745,837 statements (23.5%) on the loop itself, including the bank lookup, stack and store checks and duration update. The trained handlers ran 541,897 statements, ordinary instructions ran 418,532 and stack transfers ran 260,922. The remaining 1,203,836 ran outside the dispatch loop. These counts give each statement equal weight. They exclude the cost of searching CASE labels on the L61.
+
+The movement replay contained 95,577 transitions between handlers within the same execution window. The 16 most common pairs of physical ROM addresses accounted for 12,024 transitions. One option is to check which of those pairs can safely run together. That could save both the second lookup and the checks between them. A branch, a pending store or a device event can still require a return to the dispatcher.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

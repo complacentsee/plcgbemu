@@ -152,7 +152,13 @@ The compiler assigns ordinary dispatch slots in rows of up to 16 instructions. E
 
 The PLC selects a row using bit 15 and bits 26–29 of the entry. Bits 22–25 then select an instruction or block within that row. Both CASE expressions mask the same entry directly. The trained and ordinary slots can have the same number because their rows differ in bit 15. Build the entry table and executable together whenever the layout changes.
 
-The first training pass picks blocks. The compiler then replays the same inputs in the offline model with those blocks enabled. It counts a visit only when the PLC would actually select a handler. A single block can absorb several instructions that would otherwise count as separate visits. A rejected stack access, a split fetch or an instruction left for the four-dot scheduler does not count. The compiler uses the physical ROM address at the time of dispatch, so switching banks changes which block gets credit.
+The first training pass counts how often the game runs each block at each physical ROM address. If the game uses the same sequence in several banks, the compiler adds their scores together. Those copies compete for one slot in the block budget. For example, three copies of the same short loop can all use one handler.
+
+The compiler links the selected starts first. It then looks for exact copies of each sequence, including its operands, even in places the training run never reached. The final opcode and its two lookahead bytes must fit in the same 16 KiB bank. An existing selection always wins over a match. Each address keeps its own single-instruction plan for times when the block would run past a device event.
+
+A shared handler advances the program counter from the address that called it. That lets a relative jump return to the right copy of a loop. The compiler keeps blocks ending in `JP NZ` separate because the same absolute target can form a loop at one address and exit at another. Single instructions already use common handlers.
+
+The compiler then replays the same inputs in the offline model with those blocks enabled. It counts a visit only when the PLC would actually select a handler. A single block can absorb several instructions that would otherwise count as separate visits. A rejected stack access, a split fetch or an instruction left for the four-dot scheduler does not count. The active bank determines the physical entry, and every copy contributes to the visit count for the handler it uses.
 
 The second pass sets the search order. Frequently visited rows come first in the outer CASE. Within each row, frequently visited labels come first in the inner CASE. Ties use numeric order.
 

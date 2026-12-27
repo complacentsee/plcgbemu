@@ -216,8 +216,18 @@ def logical(pos):
     return pos if pos < 2 * d.BANK else d.BANK + pos % d.BANK
 
 
-def chunks(block, banked):
+def chunks(block, banked, *, shared=False):
     """Lower instructions, combining consecutive identical INC/DEC pairs."""
+
+    def advance(pos, size):
+        if not shared:
+            return [S(c.PC, logical(pos) + size)]
+        # Only the final instruction may use the fall-through PC. A
+        # relative jump must start from this copy of the block.
+        if pos != block[-1][0]:
+            return []
+        return [c.inc(c.PC, pos + size - block[0][0])]
+
     i = 0
     while i < len(block):
         pos, op, arg, dots = block[i]
@@ -232,13 +242,13 @@ def chunks(block, banked):
             name = c.PAIRS[op >> 4]
             sign = "-" if op & 8 else "+"
             before = mask(E(sign, c.pair(name), pos - first), 65535)
-            yield [*c.set_pair(name, E(sign, before, 1)), S(c.PC, logical(pos) + 1)]
+            yield [*c.set_pair(name, E(sign, before, 1)), *advance(pos, 1)]
             continue
         yield [
             S(c.OP, op),
             S(c.LO, arg & 255),
             S(c.WORD, arg),
-            S(c.PC, logical(pos) + rt.SIZES[op]),
+            *advance(pos, rt.SIZES[op]),
             *(prefix(arg) if op == 0xCB else actions(op, banked, dots)),
         ]
 
@@ -263,8 +273,8 @@ def counter_loop(block, parts):
     return c.ne(reg, 1 if op & 1 else 255)
 
 
-def body(block, banked):
-    parts = list(chunks(block, banked))
+def body(block, banked, *, shared=False):
+    parts = list(chunks(block, banked, shared=shared))
     _, op, arg, dots = block[-1]
     ops = [action for part in parts for action in part]
     ops.append(S("GbLastPlan", c.descriptor(op) + arg))
@@ -354,7 +364,15 @@ def profile(rom, schedule, buttons, budget, *, visits=None):
     def score(pc):
         return (counts[pc] + 6 * starts[pc]) * (2 * len(candidates[pc]) - 1)
 
-    return tuple(sorted(counts, key=score, reverse=True)[:budget])
+    # Pool demand for byte-identical blocks. Keep one physical start
+    # per handler so the linker can decode it from the current image.
+    selected = {}
+    weights = Counter()
+    for pc in counts:
+        key = sequence(rom, candidates[pc]) or pc
+        selected.setdefault(key, pc)
+        weights[key] += score(pc)
+    return tuple(selected[key] for key, _ in weights.most_common(budget))
 
 
 def dispatch_pc(state):
@@ -399,6 +417,39 @@ class Layout:
     blocks: tuple
     weights: tuple
     rows: tuple
+    shared: frozenset[int]
+
+
+def sequence(rom, block):
+    """A byte-identical sequence can use the same code at different PCs."""
+    last, op, _, _ = block[-1]
+    # JP NZ can be a counted loop at one address but not another.
+    # Ordinary single instructions already have a common handler.
+    if len(block) < 2 or op == 0xC2:
+        return None
+    return bytes(rom[block[0][0] : last + rt.SIZES[op]])
+
+
+def share_entries(rom, blocks, entries):
+    """Link matching bytes without changing any single-instruction plan."""
+    # table() installed all explicit starts first. Preserve those even
+    # when a shorter sequence also matches at one of their addresses.
+    shared = set()
+    rom = bytes(rom)
+    for block in blocks:
+        key = sequence(rom, block)
+        if key is None:
+            continue
+        origin = block[0][0]
+        # The last opcode still needs two lookahead bytes in its bank.
+        limit = d.BANK - 2 - (block[-1][0] - origin)
+        pc = rom.find(key)
+        while pc >= 0:
+            if pc % d.BANK < limit and not (entries[pc] & TRAINED):
+                entries[pc] = (entries[pc] & 32767) | (entries[origin] & ~32767)
+                shared.add(origin)
+            pc = rom.find(key, pc + 1)
+    return frozenset(shared)
 
 
 def link(rom, starts, image, *, visits=None):
@@ -414,6 +465,7 @@ def link(rom, starts, image, *, visits=None):
             raise ValueError("not a clocked block entry")
         blocks.append(block)
     entries = table(image["GbEntry"], blocks, rom)
+    shared = share_entries(rom, blocks, entries)
     image["GbEntry"] = entries
     weights = Counter()
     for pc, hits in (visits or {}).items():
@@ -423,7 +475,7 @@ def link(rom, starts, image, *, visits=None):
 
     slots = arrange(weights)
     if not slots:
-        return Layout(tuple(blocks), (), ROWS)
+        return Layout(tuple(blocks), (), ROWS, shared)
     rows = [list(row) for row in ROWS]
     trained = blocks.copy()
     targets = {}
@@ -441,7 +493,7 @@ def link(rom, starts, image, *, visits=None):
             key = code & (ROW_MASK | COLUMN_MASK)
             entries[pc] = (code ^ key) | targets.get(key, key)
     ranked = tuple(sorted((dst, weights[src]) for dst, src in slots.items()))
-    return Layout(tuple(trained), ranked, tuple(map(tuple, rows)))
+    return Layout(tuple(trained), ranked, tuple(map(tuple, rows)), shared)
 
 
 def arrange(weights):
@@ -623,7 +675,7 @@ def dispatch(layout, banked):
         rows[key] = [*setup, *load, columns(key, group)]
     for start in range(0, len(blocks), 16):
         group = {
-            j * ID_UNIT: body(block, banked)
+            j * ID_UNIT: body(block, banked, shared=block[0][0] in layout.shared)
             for j, block in enumerate(blocks[start : start + 16])
         }
         key = start * ID_UNIT + TRAINED

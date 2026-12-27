@@ -904,6 +904,67 @@ class ClockCodeTests(unittest.TestCase):
         self.assertGreater(work[1], plain[1]["slots"])
         self.assertEqual(work[1], work[2])
 
+    def test_shared_blocks_use_the_calling_pc_in_each_bank(self):
+        for code, initial, delta in (
+            ("05 20 fd 76", 3, 3),     # Counted JR NZ loop
+            ("04 20 01 76 76", 0, 4),  # Taken relative jump
+            ("04 20 01 76 76", 255, 3),
+            ("03 03 76", 255, 2),      # Folded register pair with fall-through
+        ):
+            rom = cartridge(code)
+            data = bytes.fromhex(code)
+            for addr in (0x4210, 0x8ABC, 0xC321):
+                rom[addr : addr + len(data)] = data
+            for addr in (256, 0x4210, 0x8ABC, 0xC321):
+                with self.subTest(code=code, addr=addr, initial=initial):
+                    pc = clockcode.logical(addr)
+                    fast = self.compare(rom, pc=pc, GbOffset=addr - pc, GbB=initial, GbC=255)
+                    entries = fast.state["GbEntry"]
+                    self.assertTrue(entries[addr] & clockcode.TRAINED)
+                    self.assertEqual(entries[addr], entries[256])
+                    self.assertEqual(fast.state["GbPC"], pc + delta)
+
+    def test_shared_blocks_preserve_overlaps_bank_edges_and_explicit_starts(self):
+        from plcgb import cycle
+
+        rom = cartridge("04 04 76")
+        rom[0x200:0x204] = bytes.fromhex("04 04 04 76")
+        rom[0x3FFC:0x4002] = bytes.fromhex("04 04 04 04 04 76")
+        ordinary = cycle.tables(rom, True)
+        original = clockcode.table(ordinary["GbEntry"], (), rom)
+        entries = model(rom, (256,)).state["GbEntry"]
+        for pc in (0x200, 0x201, 0x3FFC):
+            self.assertEqual(entries[pc], entries[256])
+        # The last opcode needs room for a three-byte fetch in this bank.
+        for pc in (0x3FFD, 0x3FFE, 0x3FFF):
+            self.assertEqual(entries[pc], original[pc])
+        explicit = model(rom, (256, 0x200)).state["GbEntry"]
+        self.assertNotEqual(explicit[0x200], explicit[256])
+        self.assertEqual(explicit[0x201], explicit[256])
+
+    def test_absolute_counted_loop_cannot_be_relocated(self):
+        rom = cartridge("05 c2 00 01 76")
+        rom[0x8100:0x8105] = rom[256:261]
+        # The second JP points at the original copy in the fixed bank.
+        # Leave only enough room for the decrement and the taken jump.
+        def interrupt(m):
+            m.mem[0xFF41] |= 8
+
+        fast = self.compare(
+            rom, pc=0x4100, GbOffset=0x4000, GbB=3, GbDot=228, setup=interrupt
+        )
+        self.assertFalse(fast.state["GbEntry"][0x8100] & clockcode.TRAINED)
+        self.assertEqual((fast.state["GbPC"], fast.state["GbB"]), (256, 2))
+
+    def test_training_charges_copies_to_one_slot(self):
+        rom = cartridge("04 18 01 76 04 18 01 76 18 f6")
+        starts, visits = clockcode.train(rom, Schedule(), b"", 16)
+        self.assertEqual(len({256, 260}.intersection(starts)), 1)
+        self.assertIn(256, visits)
+        self.assertIn(260, visits)
+        fast = model(rom, starts)
+        self.assertEqual(fast.state["GbEntry"][256], fast.state["GbEntry"][260])
+
     def test_case_training_counts_only_admitted_physical_entries(self):
         rom = cartridge("3e 02 ea 00 20 c3 00 40")
         rom[0x8000:0x8005] = bytes.fromhex("c5 c1 04 18 fb")

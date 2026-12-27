@@ -859,6 +859,48 @@ class ClockCodeTests(unittest.TestCase):
             self.assertEqual((a ^ b) & ~(255 * clockcode.ID_UNIT), 0)
             self.assertEqual(handler(plain, a), handler(ranked, b), pc)
 
+    def test_cold_slot_in_short_final_row_can_take_a_hot_block(self):
+        from plcgb import cycle
+
+        # The unvisited second slot of row two costs fewer comparisons
+        # than the fourth slot of row one.
+        rom = cartridge()
+        starts = tuple(256 + 4 * i for i in range(18))
+        for i, pc in enumerate(starts):
+            rom[pc : pc + 3] = bytes((0x06, i, 0x76))
+        visits = dict(zip(starts[:4], (100, 80, 60, 40)))
+        visits[starts[16]] = 90
+        image = cycle.tables(rom, True)
+        layout = clockcode.link(rom, starts, image, visits=visits)
+        self.assertEqual(layout.blocks[17][0][0], starts[3])
+        self.assertEqual(len(layout.weights), 5)
+        for addr in starts:
+            code = image["GbEntry"][addr]
+            self.assertTrue(code & clockcode.TRAINED)
+            self.assertEqual(layout.blocks[code // clockcode.ID_UNIT][0][0], addr)
+        last = clockcode.TRAINED | (16 * clockcode.ID_UNIT)
+        self.assertEqual(len(clockcode.dispatch(layout, True).arms[last][0].arms), 2)
+
+    def test_cold_ordinary_handlers_still_reach_the_right_opcode(self):
+        from plcgb import cycle
+
+        rom = cartridge("04 76")
+        rom[0x200:0x300] = bytes(range(256))
+        ops = next(row for row in clockcode.ROWS if len(row) == 16 and runtime.SIZES[row[0]] == 1)
+        visits = {0x200 + op: 100 - i for i, op in enumerate(ops)}
+        image = cycle.tables(rom, True)
+        layout = clockcode.link(rom, (256,), image, visits=visits)
+        moved = set()
+        for op, original in clockcode.SELECTOR.items():
+            code = image["GbEntry"][0x200 + op]
+            if code < clockcode.DOT_UNIT:
+                continue
+            slot = (code // clockcode.ID_UNIT) & 255
+            self.assertEqual(layout.rows[slot // 16][slot % 16], op)
+            if slot != original and op not in ops:
+                moved.add(op)
+        self.assertTrue(moved)
+
     def test_case_search_cost_drops_for_skewed_rows(self):
         # Two trained rows. After sorting each row by frequency, the
         # fourth handler in row one still costs more than the first in two.

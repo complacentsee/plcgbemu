@@ -1288,6 +1288,26 @@ I replayed the same inputs in the offline model with five budgets. Every run mat
 
 Increasing the budget from 176 to 256 saved 2.49% of movement statements but increased estimated label comparisons by 3.41%. Only the 176-block candidate was downloaded to the controller.
 
+## Using unvisited CASE slots
+
+I repeated the [176-block comparison](#sharing-compiled-blocks-across-banks) with one change to handler placement. A handler with no visits during training can give up its slot to a busier handler. The first few labels in a later row may be cheaper to reach than the last labels in an earlier row. The compiler keeps the row setup, the special HL row and the length of the final row intact.
+
+On the 64 KiB replay, estimated label comparisons dropped from 1,095,312 to 1,074,859 during movement (1.87%) and from 1,213,547 to 1,188,009 over the following 160 commands (2.10%). The 32 KiB replay saw a 2.15% reduction on commands 560–719. Both builds matched the four-dot reference. All 1,053 records agreed on every field except the search counts. The movement run still needed 3,171,024 model statements, 176 scans and 5,337,024 guest dots.
+
+I also tried giving later inputs more weight. That helped movement at the expense of startup on both cartridges, so the training counts still include every observed dispatch equally.
+
+Studio 20.01 exported and downloaded the project to an emulated L61/B on 20.12.79. The instruction count stayed at 13,658. Memory use increased from 505,035 to 505,158 DINTs in the 524,288-DINT pool.
+
+| Replay | Commands | Scans | PLC time | Bridge time | CIP requests | Updates/s | Pixel changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 176 | 1.777 s | 2.092 s | 312 | 36.33 | 34.42 |
+| Movement repeat | 76 | 176 | 1.598 s | 1.850 s | 288 | 41.08 | 38.92 |
+| Longer replay including the repeat | 236 | 528 | 3.772 s | 4.569 s | 856 | 51.65 | 37.65 |
+
+In a separate comparison I ran the previous project first and last, with the new one twice in between. The four movement rates were 38.78, 41.72, 41.10 and 41.66 completed commands/s. Both versions executed 352 scans for 152 commands. The previous build used 3.261 s of PLC time and 3.784 s over the bridge with 589 requests. The new build used 3.169 s and 3.671 s with 569 requests. The two pooled rates were 40.17 and 41.41 updates/s. The individual runs overlap, so the repeatable benefit so far is fewer comparisons. One-minute host load ranged from 2.93 to 3.87.
+
+All six runs matched the model on command, PC, blocks, scans, display and raster. No major or minor faults were reported. The 66 selected Mooneye tests, DMG Acid2 and seven 600-update clocked homebrew replays passed. The physical L61 was running a different cartridge, so the [previous hardware measurement](#physical-l61-with-shared-blocks) still stands. Emulator rates depend heavily on host load and do not establish the hardware target.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

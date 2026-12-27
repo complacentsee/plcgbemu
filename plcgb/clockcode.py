@@ -474,9 +474,17 @@ def link(rom, starts, image, *, visits=None):
         if code >= DOT_UNIT:
             weights[code & (ROW_MASK | COLUMN_MASK)] += hits
 
-    slots = arrange(weights)
-    if not slots:
+    if not weights:
         return Layout(tuple(blocks), (), ROWS, shared)
+
+    # A rarely used row can still have a cheaper first slot than the
+    # last slot of a busy row. Include real handlers with zero visits
+    # so they can trade places, but never allocate padding in a short row.
+    for slot in SELECTOR.values():
+        weights.setdefault(slot * ID_UNIT, 0)
+    for slot in range(len(blocks)):
+        weights.setdefault(TRAINED | (slot * ID_UNIT), 0)
+    slots = arrange(weights)
     rows = [list(row) for row in ROWS]
     trained = blocks.copy()
     targets = {}
@@ -493,14 +501,14 @@ def link(rom, starts, image, *, visits=None):
         if code >= DOT_UNIT:
             key = code & (ROW_MASK | COLUMN_MASK)
             entries[pc] = (code ^ key) | targets.get(key, key)
-    ranked = tuple(sorted((dst, weights[src]) for dst, src in slots.items()))
+    ranked = tuple(sorted((dst, weights[src]) for dst, src in slots.items() if weights[src]))
     return Layout(tuple(trained), ranked, tuple(map(tuple, rows)), shared)
 
 
 def arrange(weights):
     """Assign frequent handlers to slots near the front of both CASE searches.
 
-    Only exchange observed entries with identical row setup. A slot's
+    Only exchange handlers with identical row setup. A slot's
     estimated cost is its row rank plus its rank within that row. Packing
     can change the order of the rows, so recompute ranks after each pass.
     """

@@ -162,7 +162,7 @@ The compiler then replays the same inputs in the offline model with those blocks
 
 The second pass sets the search order. Frequently visited rows come first in the outer CASE. Within each row, frequently visited labels come first in the inner CASE. Ties use numeric order.
 
-An instruction near the end of the first row can still take longer to find than the first instruction in the second row. The compiler estimates search work by adding the two positions. It assigns the busiest handlers to the cheapest slots and recalculates the row totals until no exchange lowers the estimate. Ordinary instructions may trade places only with others that share the same setup. Trained blocks can trade places with each other. The special HL row and unvisited slots stay in place.
+An instruction near the end of the first row can still take longer to find than the first instruction in the second row. The compiler estimates search work by adding the two positions. It assigns the busiest handlers to the cheapest slots and recalculates the row totals until no exchange lowers the estimate. Ordinary instructions may trade places only with others that share the same setup. Trained blocks can trade places with each other. Even a handler that training never reached can give up a cheap slot. The special HL row stays in place, and a short row never gains extra labels.
 
 The compiler updates bits 22–29 at every affected physical address, even if training visited only one occurrence of an opcode. The fallback plan, worst-case dots, stack guard and bank mapping stay intact. The offline validation tools use the same layout as the generated project when given the same training inputs. The PLC needs no profiling counters during play.
 

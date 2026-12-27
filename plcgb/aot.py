@@ -7,7 +7,7 @@ from functools import partial
 from . import decode as d
 from . import runtime as rt
 from .compiler import PAIRS, PC, A, extended, pair, set_pair
-from .ir import Branch, CopyOam, Expr, Store, mem
+from .ir import Branch, Call, CopyOam, Expr, Store, mem
 from .model import Machine
 from .optimize import forward, prune, reads
 
@@ -26,6 +26,8 @@ class Block:
 
 def writes(actions, tag):
     for action in actions:
+        if isinstance(action, Call) and tag in action.outputs:
+            return True
         if isinstance(action, CopyOam) and tag in ("GbAddr", "GbTmp"):
             return True
         if isinstance(action, Store) and action.target == tag:
@@ -238,6 +240,8 @@ def touches(op):
         return reads(op.target) | reads(op.source)
     if isinstance(op, Branch):
         return reads(op.cond).union(*(touches(a) for a in op.yes + op.no))
+    if isinstance(op, Call):
+        return op.inputs | op.outputs
     return reads(op.page) | {"GbAddr", "GbTmp", "GbOffset"}
 
 

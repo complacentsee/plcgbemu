@@ -38,6 +38,23 @@ class SpecializationTests(unittest.TestCase):
         self.assertEqual(direct.state["GbFaultPC"], pc)
         return direct
 
+    def test_shared_port_observes_timer_edge_and_preserves_plain_reads(self):
+        # The two TIMA reads straddle the first 4096 Hz edge. The third
+        # read has no special behavior and must keep the incoming bus byte.
+        rom = cartridge(bytes.fromhex("f0 05 47 f0 05 4f f0 42 76"))
+        machine = Machine(rom, runtime=True)
+        machine.state.update(GbTicks=1008, GbPC=0x150)
+        machine.mem[0xFF05] = 255
+        machine.mem[0xFF07] = 4
+        machine.mem[0xFF42] = 77
+        block = aot.translate(rom, 0x150, 12)
+        for action in block.actions:
+            action.run(machine.state)
+        self.assertEqual(tuple(machine.state["Gb" + r] for r in "BCA"), (255, 0, 77))
+        self.assertEqual(machine.state["GbTimer"], 1)
+        self.assertEqual(machine.mem[0xFF05], 0)
+        self.assertEqual(machine.mem[0xFF0F] & 4, 4)
+
     def test_divider_read_offsets_within_one_section(self):
         # Read just before and just after the 256-clock edge.
         m = self.equivalent("f0 04 47 f0 04 76", 4, GbTicks=240)

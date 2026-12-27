@@ -93,6 +93,23 @@ class Branch:
         yield pad + "END_IF;"
 
 
+@dataclass(frozen=True)
+class Call:
+    """An ST routine sharing the caller's tags, with scalar effects for the optimizer."""
+
+    name: str
+    body: tuple
+    inputs: frozenset
+    outputs: frozenset
+
+    def run(self, state):
+        for action in self.body:
+            action.run(state)
+
+    def st(self, pad, after_write=None, *, bulk_dma=False):
+        yield f"{pad}JSR({self.name},0);"
+
+
 class _LoopExit(Exception):
     pass
 

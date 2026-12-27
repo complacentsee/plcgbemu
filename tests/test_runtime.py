@@ -64,6 +64,21 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(m.state["GbFault"], 0)
             self.assertEqual(m.state["GbTicks"], 672 + extra)
 
+    def test_conditional_dma_reads_the_high_ram_page(self):
+        code = bytes.fromhex("f0 a0 b7 c8") + decode.DMA_STUB
+        for page, elapsed in ((0, 36), (0xC0, 696)):
+            m = Machine(flag_demo(), runtime=True)
+            m.state.update(GbPC=0xFF80, GbSP=0xC100, GbA=0x99)
+            m.mem[0xFF80 : 0xFF80 + len(code)] = code
+            m.mem[0xFFA0] = page
+            m.mem[0xC000] = 0x65
+            m.mem[0xC100:0xC102] = b"\x34\x12"
+            for action in runtime.step():
+                action.run(m.state)
+            self.assertEqual((m.state["GbPC"], m.state["GbFault"]), (0x1234, 0))
+            self.assertEqual((m.state["GbA"], m.state["GbTicks"]), (0, elapsed))
+            self.assertEqual(m.mem[0xFE00], 0x65 if page else 0)
+
     def test_flag_and_work_stack(self):
         rom = flag_demo()
         with self.assertRaises(decode.Unsupported):
@@ -158,6 +173,10 @@ class RuntimeTests(unittest.TestCase):
                         action.run(ref)
                     for action in runtime.opcode(op, 2 if op == 0xF0 else 1):
                         action.run(state)
+                    if offset < 128:
+                        # These encodings reach the same port at different times.
+                        self.assertEqual(ref.pop(runtime.PORT_OFFSET), 16)
+                        self.assertEqual(state.pop(runtime.PORT_OFFSET), 12 if op == 0xF0 else 8)
                     self.assertEqual(state, ref)
 
     def test_orbit_equivalence_and_trace(self):
@@ -187,6 +206,14 @@ class RuntimeTests(unittest.TestCase):
             ["GbCommand"],
         )
         code = "\n".join(x.text for x in root.findall('.//Routine[@Name="ExecuteBlock"]//Line'))
+        self.assertIn("JSR(ReadPort,0);", code)
+        self.assertNotIn("GbAddr = 65348", code)
+        ports = root.findall('.//Routine[@Name="ReadPort"]')
+        self.assertEqual(len(ports), 1)
+        lines = "\n".join(x.text for x in ports[0].iter("Line"))
+        self.assertIn("GbAddr = 65348", lines)
+        self.assertIn("GbPortOffset", lines)
+        self.assertNotRegex(code, r"GbMem\[[^\]\n]*GbMem\[")
         self.assertIn("CASE (GbOp AND 240) OF", code)
         self.assertEqual(code.count("CASE GbOp OF"), 16)
         self.assertIn("GbCount := ((GbBatch + 7) AND -8) / 8;", code)

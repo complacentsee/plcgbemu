@@ -1562,7 +1562,39 @@ The Python viewer reused identical display images on 658 of 690 updates. Two off
 
 The first hardware build returned correct display bytes but recorded 5,744 minor events (mask `0x10`). The replay contained exactly 5,744 high bytes equal to 128 in packed words. The original expression multiplied a sign-extended high byte by 16,777,216. The revised code masks the high byte to seven bits before multiplying, then sets bit 31 with OR. Both versions passed emulated replay, so the emulator alone would have missed the fault.
 
-The corrected project passed ACD round trip, Studio 20.01 export, two emulated replays and all physical replays with zero major or minor faults. Complete physical snapshots after each replay matched all 65,536 reference bytes. Before attaching the viewer, the controller reported 13,637 bytes free in its 524,288-byte pool, down from 15,318 with the earlier project. The option requires a matching build and viewer.
+The corrected project passed ACD round trip, Studio 20.01 export, two emulated replays and all physical replays with zero major or minor faults. Complete physical snapshots after each replay matched all 65,536 reference bytes. Before attaching the viewer, the controller reported 13,637 DINTs free in its 524,288-DINT pool, down from 15,318 with the earlier project. The option requires a matching build and viewer.
+
+### Rebuilding the buffered game with the current compiler
+
+For this comparison I used the same 32 KiB cartridge, 619 training inputs and 1,250 replay commands as the [physical buffered test](#buffered-pages-on-the-physical-l61). Both builds used the live L61 profile with `--runtime --rom-aot --buffered --hot-blocks 576` and the same Go bridge. The comparison build came from commit `7529b7a`. It runs the frame-based runtime, which has different timing rules from the clocked tests above.
+
+A fresh build from `0be8b88` passed the ACD round trip and Studio 20.01 export. Studio rejected the download with `RxCMP_E_OPERAND_INVALIDDIMSPEC`. The conditional DMA handler had indexed one memory read with another. Reading the high RAM offset into A first removed that error. The 480-section retry then failed with `RxCsE_ASA_OUT_OF_MEMORY_ERROR`.
+
+Sharing port reads brought the 576-section project from 24,386 compiled ST instructions and 29,861 operands to 18,748 and 22,401. The old playable project had 21,873 and 25,527. Studio exported the new routines unchanged and downloaded the project to a temporary emulated 1756-L61/B running 20.12.79. Free space in the 524,288-DINT user pool increased from 13,637 to 79,603 DINTs (53.3 to 310.9 KiB).
+
+I ran the old and rebuilt images in both orders on fresh emulator instances, first old/new/new/old and then new/old/old/new. All eight runs matched the original model across all 1,250 commands on PC, blocks, scans and the complete transferred display. All three offline models (old, before sharing, after sharing) also agreed on the rendered pixels. Controller major and minor fault counts stayed at zero.
+
+Each gameplay interval covers commands 560–1,249, with 690 distinct completed commands and 6,503 scans. Only 30 commands changed pixels. The rates below count completed commands once each, including CIP and bridge time. A browser could display far fewer visual changes.
+
+| Emulated L61/B | Four runs in updates/s | Pooled updates/s | Median PLC | Median bridge | CIP requests |
+|---|---|---:|---:|---:|---:|
+| Old | 204.43, 205.86, 189.66, 192.67 | 197.90 | 2.599 ms | 4.671 ms | 6,287 |
+| Rebuilt | 204.81, 169.21, 199.58, 194.71 | 191.03 | 2.618 ms | 4.684 ms | 6,321 |
+
+The median run was 0.7% slower after the rebuild. Keeping the slow run in the pooled result gave a 3.5% drop. One-minute host load at the replay boundaries ranged from 2.58 to 4.21. All seven non-clocked homebrew games met their existing replay thresholds and passed ACD round trips. The frame model still has [compatibility limits](design.md#guest-compatibility).
+
+#### Physical L61/B with shared I/O reads
+
+I ran two baseline replays, downloaded the rebuilt project, compared the online L5X to the Studio export and ran two more replays. Both projects used the same 1756-L61/B on firmware 20.12.79 with a 50% system time slice. I reset through the game command between runs. The timed interval excludes the reset and the initial cartridge check. With the viewer disconnected the controller reported 13,652 DINTs free before the download and 79,603 afterward, a gain of 257.6 KiB.
+
+| Physical L61/B | Gameplay updates/s | Pooled updates/s | Mean PLC | Mean bridge | p95 bridge | CIP requests |
+|---|---|---:|---:|---:|---:|---:|
+| Old | 32.76, 32.52 | 32.64 | 20.69 ms | 30.64 ms | 44.19 ms | 3,174 |
+| Rebuilt | 32.64, 32.49 | 32.56 | 21.01 ms | 30.71 ms | 44.08 ms | 3,161 |
+
+Sharing the routine saved memory while adding about 0.32 ms of controller time per gameplay update. End-to-end throughput dropped 0.23%, within the variation between runs. Each pair executed 13,006 scans. Across commands 620–1,249, outside training, the rates were 33.47 and 33.36 updates/s. Including the earlier menus and transitions (1–1,249) gave 37.29 and 37.23 updates/s.
+
+All 5,000 responses agreed with the model on command, PC, block and scan counts and display bytes. The final 65,536-byte memory image matched after every run. There were no guest faults or major or minor controller faults. One-minute host load ranged from 1.65 to 3.26. These are hardware measurements with the Go bridge. They do not measure browser drawing speed.
 
 ### Register and flag assignments at trace exits
 

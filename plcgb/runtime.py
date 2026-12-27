@@ -27,7 +27,7 @@ from .compiler import (
     pair,
     set_pair,
 )
-from .ir import Branch, mem, value
+from .ir import Branch, Call, mem, value
 from .ir import Expr as E
 from .ir import Store as S
 from .timer import FRAME
@@ -204,7 +204,7 @@ def timer_write():
     ]
 
 
-def read_port(offset):
+def port_body(offset):
     # Sample DIV at the data read. Translated code includes the constant
     # clocks of earlier instructions in the same section in this offset.
     divider = high(E("+", "GbPhase", E("+", TICKS, offset)))
@@ -234,6 +234,21 @@ def read_port(offset):
         ),
         Branch(E("=", ADDR, 0xFF41), [S(DATA, mask(DATA, 0xF8))], []),
     ]
+
+
+# Only the slow I/O branch calls this routine. Keep the incoming bus
+# byte even for ports that do not need a synthetic value.
+PORT_OFFSET = "GbPortOffset"
+READ_PORT = Call(
+    "ReadPort",
+    tuple(port_body(PORT_OFFSET)),
+    frozenset((ADDR, DATA, PORT_OFFSET, TICKS, "GbPhase", "GbKeys", "GbTimer")),
+    frozenset((DATA, "GbTimer")),
+)
+
+
+def read_port(offset):
+    return [S(PORT_OFFSET, offset), READ_PORT]
 
 
 def plain_ram(address):
@@ -537,7 +552,9 @@ def hram():
             Branch(
                 within(byte(1), 0x80, 0xFF),
                 [
-                    S(A, mem(E("+", 0xFF00, byte(1)))),
+                    # Studio rejects a second array subscript inside GbMem[...].
+                    S(A, byte(1)),
+                    S(A, mem(E("+", 0xFF00, A))),
                     S(NZ, A),
                     S(NH, 0),
                     S(CY, 0),

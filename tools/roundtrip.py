@@ -20,7 +20,10 @@ def require(ok, reason):
 
 def validate(source, exported, rom, report):
     require(not report["warnings"], f"mint warnings: {report['warnings']}")
-    require(report["counters"]["st-routines-compiled"]["n"] == 3, "missing ST compilation")
+    routines = source.findall('.//Routine[@Type="ST"]')
+    names = {r.get("Name") for r in routines}
+    require({"BeginRun", "StepScan", "ExecuteBlock"} <= names, "missing runtime routine")
+    require(report["counters"]["st-routines-compiled"]["n"] == len(routines), "missing ST compilation")
     require(not report["gaps_by_class"]["withheld"], "mint withheld content")
 
     for attr in ("ProcessorType", "MajorRev", "MinorRev", "TimeSlice", "ShareUnusedTimeSlice"):
@@ -71,7 +74,7 @@ def validate(source, exported, rom, report):
                 and bytes.fromhex(data.text) == b"".join(w.to_bytes(4, "little") for w in words),
                 f"compiled table {name} changed",
             )
-    print("Verified tags, cartridge bytes, ladder and all three ST routines")
+    print("Verified tags, cartridge bytes, ladder and all ST routines")
     print("Mint accounting:", report["gaps_by_class"])
 
 

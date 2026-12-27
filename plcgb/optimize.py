@@ -1,6 +1,6 @@
 """Local simplification of the shared block IR. Never cache memory reads."""
 
-from .ir import OPS, Branch, CopyOam, Expr, Store
+from .ir import OPS, Branch, Call, CopyOam, Expr, Store
 
 
 def fold(x, known):
@@ -56,6 +56,10 @@ def forward(actions, known):
             known.clear()
             known.update((k, v) for k, v in left.items() if right.get(k) == v)
             out.append(Branch(test, yes, no))
+        elif isinstance(action, Call):
+            for tag in action.outputs:
+                forget(known, tag)
+            out.append(action)
         else:
             assert isinstance(action, CopyOam)
             out.append(action)
@@ -96,6 +100,8 @@ def prune(actions, dead, *, keep_nh=True):
             dead.update(left & right)
             dead.difference_update(reads(action.cond))
             action = Branch(action.cond, yes, no)
+        elif isinstance(action, Call):
+            dead.difference_update(action.inputs)
         else:
             assert isinstance(action, CopyOam)
             dead.difference_update(reads(action.page))

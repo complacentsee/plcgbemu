@@ -410,7 +410,7 @@ def project(
     ladder = sub(sub(routines, "Routine", Name="MainRoutine", Type="RLL"), "RLLContent")
     for i, rung in enumerate(("XIC(S:FS)JSR(BeginRun,0);", "JSR(StepScan,0);")):
         sub(sub(ladder, "Rung", Number=str(i), Type="N"), "Text").text = rung
-    for name, lines in [
+    sources = [
         (
             "BeginRun",
             list(reset_lines(banked, timed, preloaded=preloaded, buffered=buffered, checksum=rom[0x14D], clocked=clocked))
@@ -428,7 +428,12 @@ def project(
             if runtime
             else execute_scan(code, banked, target.schedule, buffered),
         ),
-    ]:
+    ]
+    if runtime and not clocked:
+        tag(local, engine.PORT_OFFSET)
+        port = engine.READ_PORT
+        sources.append((port.name, (line for action in port.body for line in action.st(""))))
+    for name, lines in sources:
         content = sub(sub(routines, "Routine", Name=name, Type="ST"), "STContent")
         for number, line in enumerate(lines):
             sub(content, "Line", Number=str(number)).text = line

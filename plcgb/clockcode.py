@@ -42,6 +42,7 @@ DOT_UNIT = 1 << 16
 ROW_MASK = 240 * ID_UNIT + TRAINED
 COLUMN_MASK = 15 * ID_UNIT
 DISPATCH_KEY = mask("GbCode", ROW_MASK)
+COLUMN_KEY = mask("GbCode", COLUMN_MASK)
 
 
 def decode(rom, start):
@@ -638,7 +639,7 @@ def dispatch(layout, banked):
     def columns(row, group):
         # Preserve numeric order on ties, including unobserved entries.
         keys = sorted(group, key=lambda col: (-weights.get(row | col, 0), col))
-        return rt.Case(mask(code, COLUMN_MASK), {col: group[col] for col in keys})
+        return rt.Case(COLUMN_KEY, {col: group[col] for col in keys})
 
     for i, row in enumerate(layout.rows):
         size = rt.SIZES[row[0]]

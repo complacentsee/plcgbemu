@@ -92,8 +92,11 @@ def measure(
     count_ir=False,
     scan_ir=False,
     dispatch=False,
+    case_cost=False,
 ):
     count_ir = count_ir or scan_ir
+    if case_cost and not hot_blocks:
+        raise ValueError("--case-cost requires --hot-blocks")
     if dispatch and not hot_blocks:
         raise ValueError("--dispatch requires --hot-blocks")
     if hot_blocks and not rom_aot:
@@ -118,9 +121,14 @@ def measure(
     if dispatch:
         counts = DispatchCounts(len(rom))
         probe = (clockcode.DISPATCH_KEY, counts.observe)
-    if count_ir or dispatch:
-        quick.cycle_step = compile_actions(quick.actions, count=count_ir, case_probe=probe)
+    if count_ir or dispatch or case_cost:
+        labels = (clockcode.DISPATCH_KEY, clockcode.COLUMN_KEY) if case_cost else ()
+        quick.cycle_step = compile_actions(
+            quick.actions, count=count_ir, case_probe=probe, label_keys=labels
+        )
     for index, key in enumerate(bytes(1) + keys):
+        if case_cost:
+            quick.state["_case_labels"] = [0, 0]
         if count_ir:
             quick.state["_ir_count"] = 0
         dots, slots = elapsed(full, key)
@@ -147,6 +155,9 @@ def measure(
                     f"boundary {index} counted {len(work)} of {quick.scans} scans"
                 )
             row["scan_ir"] = work
+        if case_cost:
+            outer, inner = quick.state["_case_labels"]
+            row["case_labels"] = {"row": outer, "column": inner}
         if dispatch:
             row["dispatch"] = counts.snapshot()
             counts.reset()
@@ -179,6 +190,11 @@ def main():
         action="store_true",
         help="count admitted ROM handlers by kind and physical bank in each update",
     )
+    parser.add_argument(
+        "--case-cost",
+        action="store_true",
+        help="estimate ROM dispatcher row and column comparisons under linear CASE search",
+    )
     add_inputs(parser, default="." * 51)
     args = parser.parse_args()
     try:
@@ -192,6 +208,7 @@ def main():
             count_ir=args.count_ir,
             scan_ir=args.scan_ir,
             dispatch=args.dispatch,
+            case_cost=args.case_cost,
         ):
             print(json.dumps(row))
     except (OSError, RuntimeError, ValueError, AssertionError) as exc:

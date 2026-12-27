@@ -894,6 +894,32 @@ class ClockCodeTests(unittest.TestCase):
         self.assertEqual(rows[-1]["dots"], 70224)
         self.assertLess(rows[-1]["slots"], rows[-1]["reference_slots"])
 
+    def test_case_cost_counts_actual_arm_order_before_an_exit(self):
+        from plcgb.ir import Exit, While
+
+        inner = runtime.Case("GbOp", {17: [], 8: [], 3: [Exit()]})
+        outer = runtime.Case("GbCode", {55: [], 1: [inner]})
+        run = compile_actions(
+            [While(1, [outer, Exit()])], label_keys=("GbCode", "GbOp")
+        )
+        state = {"GbMem": [], "GbCode": 1, "GbOp": 3, "_case_labels": [0, 0]}
+        run(state)
+        self.assertEqual(state["_case_labels"], [2, 3])
+        state["GbCode"] = 55
+        run(state)
+        self.assertEqual(state["_case_labels"], [3, 3])
+
+    def test_dispatch_label_cost_resets_between_updates(self):
+        rom = cartridge("04 76")
+        options = {"rom_aot": True, "hot_blocks": 4, "train": 0, "scan_ir": True, "dispatch": True}
+        plain = list(measure(rom, bytes(1), **options))
+        first, idle = measure(rom, bytes(1), case_cost=True, **options)
+        self.assertEqual(first.pop("case_labels"), {"row": 1, "column": 1})
+        self.assertEqual(idle.pop("case_labels"), {"row": 0, "column": 0})
+        self.assertEqual(plain, [first, idle])
+        with self.assertRaisesRegex(ValueError, "--hot-blocks"):
+            list(measure(rom, b"", case_cost=True))
+
     def test_optional_work_count_leaves_execution_unchanged(self):
         rom = cartridge("04 18 fd")
         options = {"rom_aot": True, "hot_blocks": 4, "train": 0}

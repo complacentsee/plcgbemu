@@ -1200,6 +1200,94 @@ An offline count split the 3,171,024 movement statements by the part of the runt
 
 The movement replay contained 95,577 transitions between handlers within the same execution window. The 16 most common pairs of physical ROM addresses accounted for 12,024 transitions. One option is to check which of those pairs can safely run together. That could save both the second lookup and the checks between them. A branch, a pending store or a device event can still require a return to the dispatcher.
 
+### Measuring CASE searches
+
+Use `--case-cost` with `tools.idle_cost` to see how far the PLC might search through the two CASE statements in the ROM dispatcher. It requires `--rom-aot` and `--hot-blocks`. To reproduce the control measurement, use the [same cartridge and input setup](#reproducing-the-comparison) and run this command.
+
+```sh
+python3 -m tools.idle_cost --profile profiles/l61-v20-live.json --rom "$rom" \
+  --rom-aot --buttons "$keys" --hot-blocks 176 --train 159 \
+  --scan-ir --dispatch --case-cost
+```
+
+Every update has a `case_labels` field with separate totals for `row` and `column`. For example, the third row and the second column add three and two respectively. The counters use the order of the emitted labels and start over on the next update. The estimate assumes a linear search. It excludes other CASE statements, adds nothing to the statement count and leaves the generated PLC program unchanged.
+
+| Control interval | Row labels | Column labels | Total |
+|---|---:|---:|---:|
+| 64 KiB movement, 84–159 | 623,469 | 471,843 | 1,095,312 |
+| 64 KiB beyond training, 160–319 | 682,653 | 530,894 | 1,213,547 |
+| 32 KiB gameplay, 560–719 | 768,813 | 526,621 | 1,295,434 |
+
+An independent count from the selected handlers agreed on all three totals. With the option on, all 320 banked and 733 flat updates produced the same results as before, including the statement count in every scan. The banked controller project was byte-for-byte identical.
+
+## Experiment with separate stack rows
+
+The [control project](#sharing-compiled-blocks-across-banks) tested the stack flag on every trip through the dispatcher, even for register loads and arithmetic. On the movement replay, just 20,931 of 106,239 handlers needed one. The experimental [dispatcher](design.md#clocked-rom-blocks) grouped the stack operations in two rows. Only those rows checked the stack pointer. The PLC still checked it before committing a pending write.
+
+The control used the [comparison commands](#reproducing-the-comparison) with `--hot-blocks 176` throughout at `a24f324`. The trial moved `LD A,(HL+)` into the last free slot in the row that reads through HL. That freed enough room to group all stack transfers into two of the 16 ordinary rows. Both advanced the PC by one byte. A three-byte call advanced two more before saving its return address. Add `--scan-ir --dispatch` to the cost command. Both projects used the same training inputs and selected the same 176 blocks covering 344 physical addresses.
+
+| Replay | Model statements before | After | Reduction | Scans in both |
+|---|---:|---:|---:|---:|
+| 64 KiB startup, 0–83 | 6,475,071 | 6,240,538 | 3.62% | 423 |
+| 64 KiB movement, 84–159 | 3,171,024 | 3,070,160 | 3.18% | 176 |
+| 64 KiB beyond training, 160–319 | 4,162,629 | 4,052,019 | 2.66% | 352 |
+| 32 KiB gameplay, 560–719 | 4,106,016 | 4,003,700 | 2.49% | 480 |
+
+The check for a pending write appeared in all 27 rows. Only one row ran per dispatch. In the controller export, only `ExecuteBlock` and `GbEntry` changed. Of the 65,536 table entries, 61,503 changed selector. All kept their original single-instruction plan, block flag, stack flag and duration. acd_go compiled 13,813 ST instructions and translated 16,878 operands, up 155 and 158. The ACD round trip had no warnings or dangling references. Studio 20.01 opened and exported the project.
+
+### Paced L61 with separate stack rows
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 20.89 | 29.05 | 23.79 | 3 | 40.802 | 38.654 |
+| Movement repeat | 76 | 2 | 20.59 | 29.67 | 23.71 | 3 | 41.511 | 39.326 |
+| Long run | 236 | 2 | 16.69 | 28.33 | 19.73 | 3 | 53.729 | 39.158 |
+
+The three intervals took 1.863, 1.831 and 4.392 seconds over CIP, including 292, 285 and 844 requests. Emulated PLC time totaled 1.623, 1.600 and 3.696 seconds. One-minute host load moved from 4.95 to 4.73 to 4.30. The project used 507,714 of 524,288 user-memory DINTs. The original paced repeat at `aec8712` ran at 3.40 updates/s.
+
+In four more runs, the control went first and last at 40.47 and 33.29 updates/s. The candidate ran in between at 40.71 and 40.12. The second control overlapped another CPU-intensive replay. Its slowdown explains most of the apparent 10.61% pooled improvement. Host load ranged from 3.95 to 4.88. All six runs matched the model with zero major or minor faults.
+
+### Physical L61 with separate stack rows
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 149.28 | 209.48 | 168.13 | 8 | 5.741 | 5.439 |
+| Movement repeat | 76 | 2 | 148.53 | 208.81 | 173.43 | 8 | 5.589 | 5.295 |
+| Long run | 236 | 2 | 125.09 | 204.19 | 148.21 | 8 | 7.348 | 5.355 |
+
+**The project kept the original dispatcher.** The L61/B running 20.12.79 needed 0.52% and 0.38% more controller time in the movement runs. Mean PLC time rose from 152.41 to 153.10 ms. The bridge added 23.45 ms on average. While pooled movement rose from 5.63 to 5.66 updates/s, the link varied more than that between runs. The long run was 0.60% slower overall and 0.38% slower on the PLC. User memory grew by 2,679 DINTs to 506,552 of 524,288.
+
+The bridge took 13.238, 13.597 and 32.118 seconds including 685, 729 and 1,809 requests. PLC time totaled 11.638, 11.633 and 26.723 seconds. One-minute host load moved from 3.25 to 2.82 to 2.30. The long run ended with 51 unchanged pictures. Through the last change at update 268 the rates were 6.48 updates/s and 6.03 picture changes/s. For the 109 commands beyond training through that change they were 7.29 and 6.69. All 480 commands matched the model on program counter, blocks, scans, graphics bytes and raster with zero major and minor faults.
+
+One cost the statement count missed was the search for CASE labels. On movement, the estimated comparisons for admitted handlers rose from 1,095,312 to 1,110,715. Another 1,436 attempts searched the outer CASE before a guard stopped execution, adding 8,737 more comparisons. These estimates assume a linear search. They do not isolate the cause of the hardware slowdown.
+
+### Checking the new layout
+
+The trial profiler recorded a visit after both the stack and pending write checks succeeded, while the program counter still pointed at the instruction. The banked and flat replays matched the previous project at every update on dispatch counts by bank and type, scheduling slots, scans and guest time. Movement still took 5,337,024 dots and the long sample took 16,572,864 dots.
+
+A separate check ran all 239 ordinary opcodes after a store with ten stack pointer positions and four destination addresses on both cartridge sizes. The 19,120 cases matched the four-dot reference on CPU and device state, memory and raster. Rejected successors received no profiling credit. The tests also cover conditional call return addresses and an unsafe stack pointer following a pending store.
+
+All 66 selected Mooneye tests and DMG Acid2 passed. Seven homebrew games matched their original 600-update replays, including the number of scans. Their ACD round trips passed. All 234 Python tests, Go race tests, Go vet and the viewer test passed.
+
+### Other layouts tested offline
+
+One trial compiled a final stack transfer into a preceding block if no earlier instruction in that block could change SP. It saved 0.16% of model statements during movement but increased scans from 176 to 183. A second trial kept some mixed rows and tested the stack flag only in those rows. It saved 2.74% during movement and 2.13% on the flat gameplay sample. Separate rows saved more work on both cartridges.
+
+
+### Does a larger budget help?
+
+I replayed the same inputs in the offline model with five budgets. Every run matched the four-dot reference on elapsed time and boundary state. The table counts movement on the banked cartridge and updates 560–719 on the flat one. CASE labels are the sum of the positions of both labels for each admitted handler, assuming a linear search.
+
+| Blocks | Banked statements | Banked scans | Admitted CASE labels | Flat statements |
+|---|---:|---:|---:|---:|
+| 176 | 3,070,160 | 176 | 1,110,715 | 4,003,700 |
+| 192 | 3,051,786 | 177 | 1,111,552 | 3,986,199 |
+| 208 | 3,041,416 | 177 | 1,134,931 | 3,955,526 |
+| 224 | 3,026,139 | 177 | 1,147,666 | 3,940,235 |
+| 256 | 2,993,650 | 177 | 1,148,598 | 3,898,603 |
+
+Increasing the budget from 176 to 256 saved 2.49% of movement statements but increased estimated label comparisons by 3.41%. Only the 176-block candidate was downloaded to the controller.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

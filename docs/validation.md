@@ -1080,6 +1080,65 @@ The four-dot comparison agreed on elapsed guest time, CPU and device state, memo
 
 In a separate offline experiment, immediate compares and register tests followed by conditional relative jumps shared a handler across ROM addresses. The model executed 0.84% fewer statements during 64 KiB movement and 0.67% fewer in the 32 KiB sample. Neither scan count improved. That experiment was left out of the measured projects.
 
+## Choosing the next deadline by LCD mode
+
+The [128-block comparison](#reproducing-the-comparison) uses `7b40999` as the control. The [new scheduler](design.md#clocked-rom-blocks) chooses a deadline using the current LCD mode. It also checks fewer interrupt sources at two known transitions and calculates the number of complete DMA wait loops in one step.
+
+Only `ExecuteBlock` changed in the controller export. All 65,536 entry words, the plan table and the cartridge bytes matched. acd_go compiled 12,580 ST instructions and translated 15,416 operands, down three and 31 respectively. Its v20 bitwise expression count fell from 2,322 to 2,312. It reported no warnings or dangling references. Studio 20.01 opened and exported the project.
+
+| Replay | Model statements before | LCD changes only | With DMA change | Reduction |
+|---|---:|---:|---:|---:|
+| 64 KiB startup, 0–83 | 7,297,710 | 6,996,947 | 6,990,691 | 4.21% |
+| 64 KiB movement, 84–159 | 3,307,378 | 3,255,136 | 3,247,032 | 1.82% |
+| 64 KiB beyond training, 160–319 | 4,334,412 | 4,274,559 | 4,257,838 | 1.77% |
+| 32 KiB gameplay, 560–719 | 4,360,053 | 4,293,376 | 4,275,888 | 1.93% |
+
+During movement, the largest modeled scan fell from 32,259 to 31,842 statements. Both versions ran 113,798 handlers and used 176 scans for the same 5,337,024 guest dots. The long interval used 528 scans for 16,572,864 dots. The [timing tables](#validation-and-timing-method) count 76 movement commands with 72 changes of picture. The 236-command long interval includes the repeat and had 172 changes of picture.
+
+### Paced L61 with mode-specific deadlines
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 22.27 | 31.98 | 25.65 | 3 | 38.378 | 36.358 |
+| Movement repeat | 76 | 2 | 27.77 | 52.25 | 38.12 | 4 | 24.016 | 22.752 |
+| Long run | 236 | 2 | 22.14 | 42.66 | 25.73 | 3 | 39.763 | 28.980 |
+
+The three intervals took 1.980, 3.165 and 5.935 seconds including 285, 320 and 888 CIP requests. Emulated PLC time totaled 1.715, 2.417 and 4.638 seconds. One-minute host load moved from 6.01 to 5.75 to 5.15. The emulator used 483,505 of 524,288 DINTs. The original paced repeat at `aec8712` was 3.40 updates/s.
+
+Four additional movement runs put the previous project first and last at 35.29 and 31.63 updates/s. The new project ran in the middle at 38.82 and 38.49. Its pooled rate was 15.88% higher, but the large variation between runs makes that an unreliable estimate for the hardware. Host load ranged from 5.37 to 6.96. All six runs matched the model and reported zero major or minor faults.
+
+### Physical L61 with mode-specific deadlines
+
+| Run | Inputs | Scans | PLC ms | p95 PLC ms | Bridge ms | Calls | Updates/s | Changes/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Movement | 76 | 2 | 150.24 | 211.51 | 173.59 | 8 | 5.614 | 5.318 |
+| Movement repeat | 76 | 2 | 148.76 | 211.62 | 176.40 | 8 | 5.519 | 5.228 |
+| Long run | 236 | 2 | 125.21 | 206.92 | 149.64 | 7 | 7.084 | 5.163 |
+
+The physical 1756-L61/B running 20.12.79 completed all 152 movement commands faster on the PLC than the [previous build](#physical-l61-with-shared-register-operations). Controller time fell 1.96% and 1.80% to 11.726 and 11.728 seconds. The bridge took 13.538 and 13.771 seconds including 652 and 691 CIP requests. Pooled throughput rose 2.39% from 5.44 to **5.57 updates/s**, with 5.27 changes of picture per second.
+
+The long interval took 33.316 seconds including 26.953 seconds of PLC time and 1,811 CIP requests. Throughput rose 0.39%. On the 160 inputs beyond training the PLC saved 1.73%, but the full round trip took 0.83% longer. The final 51 commands changed no pixels. Through the last change at update 268, the game ran at **6.30 updates/s and 5.86 picture changes/s**. For the 109 inputs beyond training through that change, the rates were 7.00 and 6.42 respectively.
+
+All 480 commands matched the model on program counter, blocks, scans, display bytes and raster. Both runs reported zero major or minor faults. User memory fell by 484 DINTs to 482,343 of 524,288. One-minute host load went from 5.41 to 4.17 to 3.81. Startup took 31.927 seconds including attachment and 30.274 seconds after reset.
+
+Movement averaged 154.3 ms on the PLC and another 25.4 ms over the link. At that overhead, 10 updates/s would allow 74.6 ms of controller time and 20 would allow 24.6 ms. The controller still needs to do the same guest work in less than half its current time to reach the first target.
+
+### Checking the deadlines
+
+An offline comparison with the previous runtime covered 365,200 combinations of LCD state, sprite penalty, line position, interrupt enables and timer settings. The VBlank shortcut matched at all 136,800 VBlank cases. Another 120,576 checks compared the previous wait loop with the direct calculation across all 256 register values, 4–160 remaining DMA bytes and three positions in the line. The register, transfer and memory results agreed.
+
+The two builds matched the four-dot reference on elapsed guest time, CPU and device state, memory and raster across 320 banked and 733 flat cartridge updates. The dispatch counts by bank and handler type, scheduling slots and scans matched at every boundary. All 66 selected Mooneye tests, DMG Acid2 and the seven 600-update homebrew replays passed. All seven ACD round trips preserved the expected routines and data.
+
+### Why the sprite cache still stops early
+
+A separate offline trial extended instruction groups when the sprite coverage mask ruled out any more hits on the current line. Predicting the end of drawing required additional checks on timed video reads. The 32 KiB gameplay sample fell from 480 scans to 413 and used 1.79% fewer statements. On the 64 KiB movement replay, scans fell from 176 to 172 but statement count rose 0.60% and the largest scan grew to 32,561 statements. The measured projects kept the conservative deadline during sprite search.
+
+### Sharing byte-identical sequences across ROM addresses
+
+In the 64 KiB build, 126 of the 128 selected blocks contained at least two instructions. These represented 113 distinct sequences when the start address was ignored. An offline compiler trial selected distinct sequences first, then mapped identical runs of bytes to a common handler. It advanced the program counter relative to the calling address and rejected any match that would fetch across a bank boundary. It kept the original fallback plan at each address.
+
+The 128 handlers covered 256 entry addresses. acd_go compiled 12,230 ST instructions and translated 15,033 operands. Compared with the mode-specific scheduler alone, movement used 111,694 dispatches instead of 113,798. Model statements fell 6.49% at startup, 0.38% during movement, 0.58% beyond training and 0.96% in the 32 KiB gameplay sample. Both replays passed the four-dot comparison. The number of scans stayed the same. The trial passed an ACD round trip. Hardware and paced emulator measurements above exclude this experiment.
+
 ## Runtime divider regression
 
 A private test cartridge sampled DIV repeatedly during a single update. Previously, all five samples returned the same byte even when thousands of instructions separated them. The opening sequence repeated one selection three times. Advancing DIV during execution lets the cartridge use its own selection logic. There is no random seed or cartridge-specific hook in the runtime.

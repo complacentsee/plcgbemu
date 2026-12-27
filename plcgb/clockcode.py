@@ -651,7 +651,7 @@ def latches():
     ]
 
 
-def time_limit(room):
+def time_limit(room, *, vblank=False):
     # Admit at most one falling edge. With TIMA at 255, stop strictly
     # before overflow so the four-dot path handles reload and interrupt
     # timing. Otherwise a full period, including its last dot, is safe.
@@ -666,6 +666,11 @@ def time_limit(room):
         [cap(until_fall)],
         [cap(E("+", period, 1))],
     )
+    timer = Branch(c.ne("GbTimerBit", 0), [timer_limit], [])
+    end_of_line = [S(room, E("-", 456, c.DOT)), cap(WINDOW + 1)]
+    if vblank:
+        return [*end_of_line, timer]
+
     # A quiet visible rollover can continue up to but not including
     # the next dot 80. Keep the first line after LCD enable conservative.
     quiet_line = c.both(
@@ -678,43 +683,39 @@ def time_limit(room):
     # IDLE_DOT one opportunity to land there before crossing the line.
     check_poll = c.both(c.poll_clock_idle(), E("<", c.DOT, c.IDLE_DOT))
     poll_limit = E("-", c.IDLE_DOT + c.POLL_DOTS, c.DOT)
-    return [
+    # Only the latter part of a visible line can reach the next row.
+    # A mode 2 search always ends its window before the earliest HBlank.
+    extend = Branch(check_poll, [S(room, poll_limit)], [c.inc(room, 80)])
+    visible = [
         S(room, E("-", 456, c.DOT)),
-        # During search the sprite penalty is still unknown. Stop
-        # before the earliest HBlank, even when the window has room.
-        Branch(c.eq(c.MODE, 2), [S(room, E("-", 252, c.DOT))], []),
         Branch(
             E(">", c.DOT, 456 - WINDOW - 1),
-            [
-                Branch(
-                    quiet_line,
-                    [Branch(check_poll, [S(room, poll_limit)], [c.inc(room, 80)])],
-                    [],
-                )
-            ],
+            [Branch(quiet_line, [extend], [])],
             [],
         ),
-        Branch(
-            c.eq(c.MODE, 0),
-            [Branch(E("<", c.DOT, 84), [S(room, E("-", 80, c.DOT))], [])],
-            [],
-        ),
-        Branch(
-            c.both(c.eq(c.MODE, 3), c.ne(mask(c.STAT, 8), 0)),
-            [S(room, E("-", "GbBlank", c.DOT))],
-            [],
-        ),
-        Branch(
-            c.eq(mask(c.LCD, 128), 0),
-            [
-                S(room, E("-", 70224, "GbFrameDots")),
-                cap(LCD_OFF_WINDOW + 1),
-            ],
-            [],
-        ),
-        Branch(c.ne("GbTimerBit", 0), [timer_limit], []),
         cap(WINDOW + 1),
     ]
+    # Mode 0 also covers LCD off and the short first line after restart.
+    hblank = Branch(
+        c.eq(mask(c.LCD, 128), 0),
+        [S(room, E("-", 70224, "GbFrameDots")), cap(LCD_OFF_WINDOW + 1)],
+        [Branch(E("<", c.DOT, 84), [S(room, E("-", 80, c.DOT))], visible)],
+    )
+    drawing = Branch(
+        c.ne(mask(c.STAT, 8), 0),
+        [S(room, E("-", "GbBlank", c.DOT)), cap(WINDOW + 1)],
+        visible,
+    )
+    limits = rt.Case(
+        c.MODE,
+        {
+            0: [hblank],
+            1: end_of_line,
+            2: [S(room, E("-", 252, c.DOT))],
+            3: [drawing],
+        },
+    )
+    return [limits, timer]
 
 
 def panel(stride):
@@ -730,11 +731,11 @@ def panel(stride):
             E(">", end, 83), [S(part, E("-", 84, c.DOT)), S(c.DOT, 84)], [S(c.DOT, end)]
         ),
         *c.scan_objects(part),
-        Branch(c.eq(c.DOT, 84), c.start_drawing(), []),
+        Branch(c.eq(c.DOT, 84), c.start_drawing(grouped=True), []),
     ]
     blank = [
         S(c.MODE, 0),
-        *c.active_stat(),
+        *c.active_stat(coincidence_only=True),
         Branch(
             c.eq(end, "GbBlank"), [S(c.STAT, c.either(c.STAT, 3)), S("GbLate", 1)], []
         ),
@@ -953,16 +954,21 @@ def dma_loop(banked):
         DmaBytes(banked),
         c.bit("GbDmaBusy", c.ne("GbDma", 0)),
     ]
+    # A taken DEC / JR NZ trip costs 16 dots. Subtract one before
+    # rounding down because the device deadline is exclusive. The DMA
+    # deadline includes the last byte. A zero register wraps to 255.
     run = [
-        *time_limit(room),
+        *time_limit(room, vblank=True),
         Branch(E(">", room, duration), [S(room, duration)], []),
-        S(stride, 0),
+        S(stride, mask(E("-", room, 1), 0xFFF0)),
         rt.Case(op, {n: [S(counter, r)] for n, r in reg.items()}),
-        While(
-            c.both(c.ne(counter, 1), E(">", room, 16)),
-            [S(counter, mask(E("-", counter, 1))), c.inc(stride, 16), c.inc(room, -16)],
+        S(room, E("*", mask(E("-", counter, 1)), 16)),
+        Branch(E(">", stride, room), [S(stride, room)], []),
+        Branch(
+            c.ne(stride, 0),
+            [S(counter, mask(E("-", counter, E("/", stride, 16)))), *finish],
+            [S(stride, 4)],
         ),
-        Branch(c.ne(stride, 0), finish, [S(stride, 4)]),
     ]
     bounds = c.both(rt.within(c.PC, 0xFF80, 0xFFFC), rt.within("GbDma", 4, 161))
     return Branch(

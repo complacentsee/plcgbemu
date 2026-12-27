@@ -179,7 +179,7 @@ def stat_latches():
     ]
 
 
-def active_stat():
+def active_stat(*, coincidence_only=False):
     # All four sources feed a single interrupt line, including transitions
     # where two enabled conditions overlap.
     sources = either(
@@ -192,10 +192,13 @@ def active_stat():
             ),
         ),
     )
+    # Drawing and a grouped HBlank with its IRQ disabled have
+    # no active mode source. stat_latches has just refreshed bit 2.
+    active = eq(mask(STAT, 68), 68) if coincidence_only else both(ne(mask(LCD, 128), 0), sources)
     return [
         *stat_latches(),
         Branch(
-            both(ne(mask(LCD, 128), 0), sources),
+            active,
             [Branch(eq("GbStatLine", 0), [request(2)], []), S("GbStatLine", 1)],
             [S("GbStatLine", 0)],
         ),
@@ -345,10 +348,10 @@ def scan_objects(stride=4, *, first=False):
     ]
 
 
-def start_drawing():
+def start_drawing(*, grouped=False):
     return [
         S(MODE, 3),
-        *stat_edge(),
+        *(active_stat(coincidence_only=True) if grouped else stat_edge()),
         *capture(),
         S(
             "GbBlank",

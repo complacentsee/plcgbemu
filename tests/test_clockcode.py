@@ -320,6 +320,31 @@ class ClockCodeTests(unittest.TestCase):
             (m.state["GbStride"], m.state["GbClockHigh"], m.mem[0xFF05]), (48, 32, 255)
         )
 
+    def test_grouped_stat_edges_match_full_interrupt_line(self):
+        from plcgb import cycle
+
+        full = compile_actions(cycle.active_stat())
+        grouped = compile_actions(cycle.active_stat(coincidence_only=True))
+        # On entering drawing only coincidence can assert the line. A
+        # grouped HBlank is allowed only with its mode interrupt disabled.
+        for mode in (0, 3):
+            for stat in range(0, 128, 8):
+                if mode == 0 and stat & 8:
+                    continue
+                for lyc in (5, 6):
+                    for previous in (0, 1):
+                        mem = bytearray(65536)
+                        mem[0xFF40:0xFF42] = bytes((0x80, stat | 7))
+                        mem[0xFF44:0xFF46] = bytes((5, lyc))
+                        a = {
+                            "GbMode": mode, "GbStatLine": previous, "GbLine": 5,
+                            "GbDot": 84 if mode == 3 else 252, "GbMem": mem,
+                        }
+                        b = dict(a, GbMem=mem.copy())
+                        full(a)
+                        grouped(b)
+                        self.assertEqual(a, b, (mode, stat, lyc, previous))
+
     def test_search_and_lcd_off_limits(self):
         rom = cartridge("05 20 fd 76")
         # A long group starting in sprite search must stop before the
@@ -594,6 +619,27 @@ class ClockCodeTests(unittest.TestCase):
                     check_boundary(full, fast, n)
                     self.assertEqual(fast.state["GbCover"], -1)
                     self.assertEqual(fast.state["GbDma"], left - dots // 4)
+
+    def test_dma_trip_at_exclusive_line_and_timer_deadlines(self):
+        def setup(m):
+            m.mem[0xFF80:0xFF84] = bytes.fromhex("0d 20 fd c9")
+            m.mem[0xFF46] = 0xC0
+            m.mem[0xFF05] = 255
+
+        # A trip can consume the last DMA byte, but must finish strictly
+        # before a line change or timer overflow, even on an exact multiple.
+        for room, expected in ((20, 16), (32, 16), (36, 32), (48, 32), (52, 48)):
+            for timer in (False, True):
+                with self.subTest(room=room, timer=timer):
+                    m = self.compare(
+                        cartridge("00 76"), pc=0xFF80, setup=setup,
+                        GbDma=160, GbDmaBusy=1, GbC=0, GbLine=150, GbMode=1,
+                        GbDot=100 if timer else 456 - room,
+                        GbTimerBit=128 if timer else 0, GbPhase=256 - room,
+                        GbClockHigh=128 if timer else 0,
+                    )
+                    self.assertEqual(m.state["GbStride"], expected)
+                    self.assertEqual(m.state["GbC"], 256 - expected // 16)
 
     def test_only_buffered_vblank_dma_uses_range_copies(self):
         for banked in (False, True):
